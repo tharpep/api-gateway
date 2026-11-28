@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from app.config import settings
 from app.http_client import get_client
@@ -37,6 +37,12 @@ class FileBody(BaseModel):
 class MoveBody(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     topic: str = Field(min_length=1, max_length=40)
+
+
+class MarkBody(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
+    pinned: StrictBool | None = None
+    list: StrictBool | None = None
 
 
 def _detail(response: httpx.Response, field: str) -> str:
@@ -94,11 +100,14 @@ async def notes(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     topic: str = Query(default="", max_length=40),
+    pinned: bool = Query(default=False),
 ):
-    """List notes, filtered by folder, text and topic."""
+    """List notes, filtered by folder, text, topic and pin."""
     body: dict[str, Any] = {"folders": folder, "query": q, "limit": limit, "offset": offset}
     if topic:
         body["topic"] = topic
+    if pinned:
+        body["pinned"] = True
     return await _call("notes", settings.vault_api_key, body)
 
 
@@ -118,6 +127,16 @@ async def file_under(body: FileBody):
 async def move_to(body: MoveBody):
     """Move a note to a topic (the console's route, for the human)."""
     return await _call("move_to", settings.vault_capture_key, body.model_dump())
+
+
+@router.post("/mark")
+async def mark(body: MarkBody):
+    """Pin a note or mark it for a list (the console's route, for the human)."""
+    return await _call(
+        "mark",
+        settings.vault_capture_key,
+        body.model_dump(exclude_none=True),
+    )
 
 
 @router.get("/note")
