@@ -14,4 +14,14 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_journal_date ON journal_entries (entry_date DESC);
-CREATE INDEX IF NOT EXISTS idx_journal_project ON journal_entries (project);
+
+-- Guarded: on a replay after 002, `project` has been renamed to `subcategory`.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'journal_entries' AND column_name = 'project'
+    ) THEN
+        CREATE INDEX IF NOT EXISTS idx_journal_project ON journal_entries (project);
+    END IF;
+END $$;
