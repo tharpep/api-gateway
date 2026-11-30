@@ -66,7 +66,7 @@ ENDPOINTS = [
     EndpointInfo(path="/github", description="Repos, issues, PRs, code", provider="GitHub"),
     EndpointInfo(path="/kb", description="Knowledge base search, uploads and sources", provider="KB service"),
     EndpointInfo(path="/journal", description="Work contribution journal", provider="Postgres"),
-    EndpointInfo(path="/finance", description="Subscriptions, budget, bills", provider="Postgres"),
+    EndpointInfo(path="/finance", description="Accounts, balances, bills and income", provider="Postgres"),
     EndpointInfo(path="/notify", description="Push notifications", provider="Pushover"),
     EndpointInfo(
         path="/ai", description="LLM proxy (OpenAI-compatible)", provider="Anthropic, OpenRouter"

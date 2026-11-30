@@ -90,6 +90,18 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `GET /journal/summary` — entries grouped by date with stats; takes `category`, `subcategory`, `period` (`week` | `month` | `last_week` | `last_month`), or explicit date range
   - `GET /journal/export` — markdown or plain text export with the same filters as `/summary`
 
+- `finance.py` — accounts, balance snapshots, recurring charges, dated dues, recurring income and dated money in, on tables from migrations 005 and 006 (`app/finance/store.py` holds every query; `figures.py` and `schedule.py` hold the pure functions).
+  - `GET /finance/overview?days=30` — active accounts with their current figure, net worth and its weekly series, upcoming dues and this month's money line.
+  - `GET|POST /finance/accounts`, `GET|PATCH|DELETE /finance/accounts/{id}` — a delete sets `active` false. The detail adds the snapshot trail, the figure history, the next 60 days of dues and the account's charges.
+  - `POST /finance/accounts/{id}/snapshots` adds a balance figure; `POST /finance/snapshots/{id}/correct` replaces a wrong one. No route edits or deletes a snapshot.
+  - `GET|POST /finance/charges`, `PATCH|DELETE /finance/charges/{id}` — recurring charges (kind `subscription`, `bill` or `loan`). A price change updates the charge's future scheduled dues; a schedule change or a deactivation deletes them, and the next listing makes them again.
+  - `GET|POST /finance/dues`, `GET|PATCH|DELETE /finance/dues/{id}` — every listing first makes the missing due instances of each active charge. A due that follows a charge cannot be deleted (409).
+  - `GET|POST /finance/income`, `PATCH|DELETE /finance/income/{id}` — the recurring sources. `GET|POST /finance/money-in` and `DELETE /finance/money-in/{id}` — dated money in, by `?month=YYYY-MM`.
+  - `GET /finance/upcoming` keeps the shape the chat FinanceWidget and the `get_upcoming_bills` tool read. `GET /finance/summary` totals the monthly income and charges.
+  - Snapshots are append-only. An account's current figure is its latest `as_of`, and Pryce's `entry` or `edit` wins a tie. A correction rejects the wrong snapshot and adds an `edit` snapshot, so the wrong figure leaves net worth too.
+  - The `subscriptions` and `budget` tables stay in the database untouched. No route reads or writes them.
+  - Real accounts are entered through the API after deploy. They are never committed, because the repo is public.
+
 - `vault.py` — capture, list, read, rewrite and discard notes through the vault service on CT 109 (`VAULT_URL`; reads use `VAULT_API_KEY`).
   - `POST /vault/capture` — writes a note into the vault's `inbox/`; needs `VAULT_CAPTURE_KEY`, a separate key from `VAULT_API_KEY`.
   - `GET /vault/notes` — list notes; filters `folder` (`inbox` | `notes` | `claude`, repeatable), `q`, `limit`, `offset`, `topic` (at most 40 characters; sent to the service only when not empty, so an older notes service still answers), `pinned` (default false; sent as true only when set, for the same reason).
