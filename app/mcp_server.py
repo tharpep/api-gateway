@@ -14,6 +14,7 @@ import time
 from datetime import date
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 import pydantic_core
@@ -30,7 +31,7 @@ from app import upstream_ids as ids
 from app.config import settings
 from app.dependencies import verify_api_key
 from app.http_client import get_client
-from app.routers import calendar, homelab, journal, kb, notify, services, tasks
+from app.routers import calendar, finance, homelab, journal, kb, notify, services, tasks
 from app.routers.multi_search import models as search_models
 from app.routers.multi_search import router as search_router
 
@@ -557,6 +558,150 @@ async def multi_search(
         ],
         "clusters": [c.model_dump() for c in data.corroboration_clusters[:5]],
     }
+
+
+# ---------------------------------------------------------------- finance
+
+
+def _finance_day(as_of: str | None) -> date | None:
+    try:
+        return date.fromisoformat(as_of) if as_of else None
+    except ValueError as e:
+        raise ToolError(f"as_of must be YYYY-MM-DD: {e}") from e
+
+
+async def _finance_account(ref: str) -> dict:
+    accounts = await _call(finance.list_accounts(False))
+    wanted = ref.strip().casefold()
+    tiers = (
+        [a for a in accounts if a["id"] == ref.strip()],
+        [a for a in accounts if a["name"].casefold() == wanted],
+        [a for a in accounts if wanted in a["name"].casefold()],
+    )
+    names = ", ".join(a["name"] for a in accounts)
+    for found in tiers:
+        if len(found) == 1:
+            return found[0]
+        if found:
+            matched = ", ".join(a["name"] for a in found)
+            raise ToolError(f"{ref!r} matches {len(found)} accounts ({matched}); accounts: {names}")
+    raise ToolError(f"no account matches {ref!r}; accounts: {names}")
+
+
+@mcp.tool(annotations=_READ)
+async def finance_overview(days: int = 30) -> dict[str, Any]:
+    """Pryce's finances in one call: every account with its current figure, the figure's source
+    and age and a stale flag, net worth with a weekly series, dues for the next N days and this
+    month's money in and out."""
+    return await _call(finance.overview(days))
+
+
+@mcp.tool(annotations=_WRITE)
+async def finance_add_balance(
+    account: str,
+    value: float,
+    as_of: str | None = None,
+    source: Literal["plaid", "entry"] = "entry",
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Record a balance figure for an account. account is an account id or a name: an exact id
+    wins, then a case-insensitive exact name, then a substring of exactly one active account's
+    name. Use source plaid when the figure was read from an account linked through Plaid (Claude
+    Personal Finance) and entry when Pryce stated it. For a card or loan, value is the amount
+    owed as a positive number. as_of is YYYY-MM-DD, the date the balance was true, and defaults
+    to today. Adding a figure never overwrites an older one."""
+    target = await _finance_account(account)
+    return await _call(
+        finance.add_snapshot(
+            UUID(target["id"]),
+            finance.SnapshotIn(
+                value=value,
+                as_of=_finance_day(as_of),
+                source_kind=source,
+                note=note,
+                entered_by="claude",
+            ),
+        )
+    )
+
+
+@mcp.tool(annotations=_WRITE)
+async def finance_correct_balance(
+    account: str, value: float, as_of: str | None = None, note: str | None = None
+) -> dict[str, Any]:
+    """Correct an account's current figure when Pryce says it is wrong. The wrong figure is
+    rejected and leaves net worth, and the new one replaces it. account is an id or a name,
+    resolved as in finance_add_balance. as_of is YYYY-MM-DD and keeps the old date when absent."""
+    target = await _finance_account(account)
+    if target["figure"] is None:
+        raise ToolError(f"{target['name']} has no figure to correct; use finance_add_balance")
+    return await _call(
+        finance.correct_snapshot(
+            UUID(target["figure"]["snapshot_id"]),
+            finance.CorrectionIn(value=value, as_of=_finance_day(as_of), note=note),
+        )
+    )
+
+
+@mcp.tool(annotations=_WRITE)
+async def finance_add_account(
+    name: str,
+    group: Literal["cash", "investment", "card", "loan"],
+    ending: str | None = None,
+    institution: str | None = None,
+    feed_cadence_days: int | None = None,
+    feed_note: str | None = None,
+) -> dict[str, Any]:
+    """Add an account to track. ending is the last digits of its number. feed_cadence_days is how
+    often its figure should be refreshed before it counts as stale, and feed_note says where the
+    figure comes from. A card or loan counts as owed."""
+    return await _call(
+        finance.create_account(
+            finance.AccountIn(
+                name=name,
+                group=group,
+                ending=ending,
+                institution=institution,
+                feed_cadence_days=feed_cadence_days,
+                feed_note=feed_note,
+            )
+        )
+    )
+
+
+@mcp.tool(annotations=_WRITE_IDEMPOTENT)
+async def finance_update_account(
+    account: str,
+    name: str | None = None,
+    ending: str | None = None,
+    institution: str | None = None,
+    credit_limit: float | None = None,
+    statement_close_day: int | None = None,
+    statement_due_day: int | None = None,
+    feed_cadence_days: int | None = None,
+    feed_note: str | None = None,
+    active: bool | None = None,
+) -> dict[str, Any]:
+    """Change an account's details; a field left out keeps its value. account is an id or a name,
+    resolved as in finance_add_balance. Set active false to retire an account. The statement
+    days are days of the month, 1 to 31."""
+    target = await _finance_account(account)
+    return await _call(
+        finance.update_account(
+            UUID(target["id"]),
+            finance.AccountUpdate(
+                name=name,
+                ending=ending,
+                institution=institution,
+                credit_limit=credit_limit,
+                statement_close_day=statement_close_day,
+                statement_due_day=statement_due_day,
+                feed_cadence_days=feed_cadence_days,
+                feed_note=feed_note,
+                active=active,
+            ),
+        )
+    )
 
 
 # ---------------------------------------------------------------- Sazed worker jobs

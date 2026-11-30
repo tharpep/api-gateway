@@ -6,7 +6,7 @@ from typing import Literal
 
 AccountGroup = Literal["cash", "investment", "card", "loan"]
 SourceKind = Literal[
-    "entry", "edit", "screenshot", "statement_email", "due_email", "balance_email"
+    "entry", "edit", "screenshot", "statement_email", "due_email", "balance_email", "plaid"
 ]
 Cadence = Literal["monthly", "annual", "weekly", "biweekly"]
 ChargeKind = Literal["subscription", "bill", "loan"]
@@ -14,7 +14,13 @@ DueKind = Literal["charge", "statement", "loan"]
 
 ACCOUNT_GROUPS: tuple[str, ...] = ("cash", "investment", "card", "loan")
 SOURCE_KINDS: tuple[str, ...] = (
-    "entry", "edit", "screenshot", "statement_email", "due_email", "balance_email"
+    "entry",
+    "edit",
+    "screenshot",
+    "statement_email",
+    "due_email",
+    "balance_email",
+    "plaid",
 )
 CADENCES: tuple[str, ...] = ("monthly", "annual", "weekly", "biweekly")
 

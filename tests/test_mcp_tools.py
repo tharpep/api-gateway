@@ -23,13 +23,15 @@ GROUPS = {
         learning_summary list_jobs board_list board_card board_command board_projects
         board_project plan_list plan_read plan_diff profile_list profile_read mcp_server_list
         vault_search vault_read vault_list vault_backlinks vault_unresolved vault_orphans
-        vault_tags""",
+        vault_tags finance_overview""",
     READ_OPEN: "multi_search",
     WRITE: """journal_add tasks_add delegate_code_task continue_job resume_job start_bakeoff
         promote_bakeoff board_file_card board_add_project board_add_workstream plan_save
-        plan_create profile_save mcp_server_save vault_create vault_append vault_file_note""",
+        plan_create profile_save mcp_server_save vault_create vault_append vault_file_note
+        finance_add_balance finance_correct_balance finance_add_account""",
     WRITE_IDEMPOTENT: """homelab_start_container board_move_card board_update_card
-        board_update_cards board_approve_plan board_start_card vault_set_property""",
+        board_update_cards board_approve_plan board_start_card vault_set_property
+        finance_update_account""",
     WRITE_OPEN: "send_to_phone research second_opinion kb_ingest_url",
     DESTRUCTIVE: "homelab_restart_container vault_edit",
     DESTRUCTIVE_IDEMPOTENT: """cancel_job vault_delete board_update_project
