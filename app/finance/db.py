@@ -2,15 +2,16 @@
 
 import decimal
 import uuid
+from collections.abc import Mapping
 from datetime import date
-from typing import Any, Mapping, Optional
+from typing import Any
 
 import asyncpg
 from fastapi import HTTPException
 
 from app.config import settings
 
-_pool: Optional[asyncpg.Pool] = None
+_pool: asyncpg.Pool | None = None
 
 
 async def get_pool() -> asyncpg.Pool:
