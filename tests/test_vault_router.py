@@ -154,6 +154,7 @@ FILE = {
     "filer": "sazed",
 }
 MOVE = {"path": "inbox/a.md", "topic": "cooking"}
+MARK = {"path": "inbox/a.md", "pinned": True}
 
 ROUTES = [
     ("post", "/vault/capture", {"json": {"content": "x"}}),
@@ -164,6 +165,7 @@ ROUTES = [
     ("get", "/vault/topics", {}),
     ("post", "/vault/file", {"json": FILE}),
     ("post", "/vault/move", {"json": MOVE}),
+    ("post", "/vault/mark", {"json": MARK}),
 ]
 
 
@@ -187,6 +189,7 @@ def test_unset_url_is_503(http, monkeypatch, method, path, kwargs):
         ("get", "/vault/topics", {}, "vault_api_key"),
         ("post", "/vault/file", {"json": FILE}, "vault_api_key"),
         ("post", "/vault/move", {"json": MOVE}, "vault_capture_key"),
+        ("post", "/vault/mark", {"json": MARK}, "vault_capture_key"),
     ],
 )
 def test_unset_key_is_503(http, monkeypatch, method, path, kwargs, key):
@@ -427,3 +430,52 @@ def test_file_and_move_accept_the_limits(http):
     }
     assert http.post("/vault/file", json=body).status_code == 200
     assert http.post("/vault/move", json={"path": "p" * 300, "topic": "t" * 40}).status_code == 200
+
+
+def test_notes_sends_no_pinned_without_the_query(http):
+    """Without a pinned query the body has no pinned key."""
+    fake = http.use(ok({"notes": [], "total": 0}))
+    assert http.get("/vault/notes").status_code == 200
+    assert "pinned" not in fake.calls[0][1]["json"]
+
+
+def test_notes_sends_pinned_true_with_the_query(http):
+    """A pinned=true query is passed to the service as true."""
+    fake = http.use(ok({"notes": [], "total": 0}))
+    assert http.get("/vault/notes", params={"pinned": "true"}).status_code == 200
+    assert fake.calls[0][1]["json"]["pinned"] is True
+
+
+@pytest.mark.parametrize(
+    "marks",
+    [{"pinned": True}, {"list": False}, {"pinned": False, "list": True}],
+)
+def test_mark_posts_mark_verb_with_capture_key(http, marks):
+    """Mark sends path and exactly the given marks, with only the capture key."""
+    fake = http.use(ok({"path": "inbox/a.md", **marks}))
+    r = http.post("/vault/mark", json={"path": "inbox/a.md", **marks})
+    assert r.status_code == 200
+    assert r.json() == {"path": "inbox/a.md", **marks}
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/mark"
+    assert kwargs["json"] == {"path": "inbox/a.md", **marks}
+    assert kwargs["headers"] == {"X-Vault-Key": "capture-key"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"pinned": True},
+        {"path": "", "pinned": True},
+        {"path": "x" * 301, "pinned": True},
+        {"path": "inbox/a.md", "pinned": "true"},
+        {"path": "inbox/a.md", "pinned": 1},
+        {"path": "inbox/a.md", "list": "true"},
+        {"path": "inbox/a.md", "list": 1},
+    ],
+)
+def test_mark_refuses_invalid_body(http, body):
+    """A missing path, a string or a number for a mark is a 422 and never reaches the service."""
+    fake = http.use(ok({}))
+    assert http.post("/vault/mark", json=body).status_code == 422
+    assert fake.calls == []

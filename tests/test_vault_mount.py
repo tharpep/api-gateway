@@ -10,3 +10,4 @@ def test_vault_routes_are_mounted():
     assert "/vault/topics" in paths
     assert "/vault/file" in paths
     assert "/vault/move" in paths
+    assert "/vault/mark" in paths
