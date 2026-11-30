@@ -213,6 +213,9 @@ class MoneyInIn(BaseModel):
 # ── Views ──────────────────────────────────────────────────────────────────
 
 
+HISTORY_POINTS = 12
+
+
 def _snapshot(rec: dict) -> Snapshot:
     return Snapshot(
         id=str(rec["id"]),
@@ -234,8 +237,19 @@ def _ref(account: dict) -> AccountRef:
     )
 
 
+def _history(snapshots: list[Snapshot]) -> list[dict]:
+    days = sorted({s.as_of for s in snapshots if not s.rejected})[-HISTORY_POINTS:]
+    points = []
+    for day in days:
+        figure = current_figure(snapshots, day)
+        if figure is not None:
+            points.append({"date": day.isoformat(), "value": figure.value})
+    return points
+
+
 def _account_view(account: dict, snapshot_rows: list[dict], today: date) -> dict:
-    figure = current_figure([_snapshot(r) for r in snapshot_rows], today)
+    snapshots = [_snapshot(r) for r in snapshot_rows]
+    figure = current_figure(snapshots, today)
     shown = None
     if figure is not None:
         entered_by = next(r["entered_by"] for r in snapshot_rows if str(r["id"]) == figure.id)
@@ -253,6 +267,7 @@ def _account_view(account: dict, snapshot_rows: list[dict], today: date) -> dict
             "group": account["account_group"],
             "figure": row(shown) if shown else None,
             "stale": is_stale(_ref(account), figure, today),
+            "history": _history(snapshots),
         }
     )
 

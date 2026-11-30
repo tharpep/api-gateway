@@ -190,6 +190,54 @@ def test_overview_assembles_accounts_figure_series_and_month(api):
     assert len(body["dues"]) == 2
 
 
+def test_overview_history_is_the_figure_on_each_snapshot_date(api):
+    checking = account("Test Checking")
+    api.stub("list_accounts", [checking])
+    api.stub(
+        "snapshots_for",
+        [
+            snapshot(checking, 100, date(2026, 11, 10)),
+            snapshot(checking, 120, date(2026, 11, 20)),
+            snapshot(checking, 999, date(2026, 11, 20), rejected=True),
+        ],
+    )
+    api.stub("list_money_in", [])
+    api.stub("list_income", [])
+    api.stub("list_dues", [])
+
+    history = api.get("/finance/overview").json()["accounts"][0]["history"]
+
+    assert history == [
+        {"date": "2026-11-10", "value": 100.0},
+        {"date": "2026-11-20", "value": 120.0},
+    ]
+
+
+def test_history_keeps_the_latest_12_of_14_dates(api):
+    checking = account("Test Checking")
+    api.stub("list_accounts", [checking])
+    api.stub(
+        "snapshots_for",
+        [snapshot(checking, 10 * n, date(2026, 11, n)) for n in range(1, 15)],
+    )
+    api.stub("list_money_in", [])
+    api.stub("list_income", [])
+    api.stub("list_dues", [])
+
+    history = api.get("/finance/overview").json()["accounts"][0]["history"]
+
+    assert [p["date"] for p in history] == [f"2026-11-{n:02d}" for n in range(3, 15)]
+    assert history[0]["value"] == 30.0
+    assert history[-1]["value"] == 140.0
+
+
+def test_an_account_without_a_figure_has_empty_history(api):
+    api.stub("list_accounts", [account("Test Checking")])
+    api.stub("snapshots_for", [])
+
+    assert api.get("/finance/accounts").json()[0]["history"] == []
+
+
 def test_snapshot_for_a_missing_account_is_404(api):
     api.stub("add_snapshot", None)
 

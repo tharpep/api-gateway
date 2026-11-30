@@ -91,7 +91,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `GET /journal/export` — markdown or plain text export with the same filters as `/summary`
 
 - `finance.py` — accounts, balance snapshots, recurring charges, dated dues, recurring income and dated money in, on tables from migrations 005 and 006 (`app/finance/store.py` holds every query; `figures.py` and `schedule.py` hold the pure functions).
-  - `GET /finance/overview?days=30` — active accounts with their current figure, net worth and its weekly series, upcoming dues and this month's money line.
+  - `GET /finance/overview?days=30` — active accounts with their current figure and `history` (the value on each of the latest 12 snapshot dates, oldest first, for the row's sparkline; every account view carries it), net worth and its weekly series, upcoming dues and this month's money line.
   - `GET|POST /finance/accounts`, `GET|PATCH|DELETE /finance/accounts/{id}` — a delete sets `active` false. The detail adds the snapshot trail, the figure history, the next 60 days of dues and the account's charges.
   - `POST /finance/accounts/{id}/snapshots` adds a balance figure; `POST /finance/snapshots/{id}/correct` replaces a wrong one. No route edits or deletes a snapshot.
   - `GET|POST /finance/charges`, `PATCH|DELETE /finance/charges/{id}` — recurring charges (kind `subscription`, `bill` or `loan`). A price change updates the charge's future scheduled dues; a schedule change or a deactivation deletes them, and the next listing makes them again.
