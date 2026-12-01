@@ -20,8 +20,9 @@ DESTRUCTIVE_IDEMPOTENT = (False, True, True, False)
 GROUPS = {
     READ: """homelab_overview homelab_storage homelab_services homelab_container show_card
         calendar_today journal_summary kb_search tasks_list job_status bakeoff_status
-        learning_summary list_jobs board_list board_card board_command board_projects
-        board_project plan_list plan_read plan_diff profile_list profile_read mcp_server_list
+        learning_summary list_jobs board_list board_card board_command dispatch_status
+        board_projects board_project plan_list plan_read plan_diff profile_list profile_read
+        mcp_server_list
         vault_search vault_read vault_list vault_backlinks vault_unresolved vault_orphans
         vault_tags finance_overview""",
     READ_OPEN: "multi_search",
@@ -255,6 +256,7 @@ ID_TOOLS = {
     "promote_bakeoff": (lambda v: {"bakeoff_id": v, "arm": "opus"}, r"/bakeoffs/0a1b2c3d/promote"),
     "plan_list": (lambda v: {"project": v}, r"/board/plans"),
     "plan_read": (lambda v: {"slug": v}, r"/board/plans/ok-slug"),
+    "dispatch_status": (lambda v: {"plan": v}, r"/dispatch/plans/ok-slug"),
     "plan_save": (
         lambda v: {"slug": v, "body": "b", "reason": "r", "expected_version": 1},
         r"/board/plans/ok-slug/versions",
@@ -274,6 +276,7 @@ GOOD = {
     "board_add_workstream": "ok-slug",
     "plan_list": "ok-slug",
     "plan_read": "ok-slug",
+    "dispatch_status": "ok-slug",
     "plan_save": "ok-slug",
     "plan_diff": "ok-slug",
     "plan_update": "ok-slug",

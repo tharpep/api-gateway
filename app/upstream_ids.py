@@ -11,6 +11,8 @@ import uuid
 
 from mcp.server.fastmcp.exceptions import ToolError
 
+from app.notices import REF_ID
+
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 _REGISTRY_NAME = re.compile(r"[a-z][a-z0-9_-]{1,30}", re.ASCII)
 _BAKEOFF_ID = re.compile(r"[0-9a-f]{8}", re.ASCII)
@@ -50,6 +52,19 @@ def slug(value: str, what: str = "slug") -> str:
     """A project or plan slug: lowercase a-z 0-9 and hyphens, starting with a letter or digit."""
     if not isinstance(value, str) or not _SLUG.fullmatch(value):
         raise _refuse(what, value, "a slug (a-z 0-9 -, starting with a letter or digit)")
+    return value
+
+
+def is_dispatch_plan(value: object) -> bool:
+    """The console's OPEN_ID rule (notices.REF_ID), so open_url passes the card's openLink."""
+    return isinstance(value, str) and bool(REF_ID.fullmatch(value))
+
+
+def dispatch_plan(value: str) -> str:
+    """A dispatch plan name: 1 to 200 of A-Z a-z 0-9 . _ -, never only dots, so it stays one
+    path segment under /dispatch/plans/."""
+    if not is_dispatch_plan(value):
+        raise _refuse("plan", value, "a plan name (1-200 of A-Z a-z 0-9 . _ -, not only dots)")
     return value
 
 
