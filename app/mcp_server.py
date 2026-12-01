@@ -13,7 +13,7 @@ import re
 import time
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -1356,7 +1356,7 @@ async def dispatch_status(plan: str | None = None) -> dict[str, Any]:
             raise ToolError("No dispatch plans yet")
         plan = max(plans, key=lambda p: _when(p.get("updated_at")) or _EPOCH)["plan"]
     plan = ids.dispatch_plan(plan)
-    data = await _sazed("GET", f"/dispatch/plans/{quote(plan, safe='')}")
+    data = await _sazed("GET", f"/dispatch/plans/{plan}")
     if not isinstance(data, dict):
         raise ToolError(f"Sazed's reply for plan {plan!r} is not an object")
     raw = data.get("tasks") or []
@@ -1365,7 +1365,11 @@ async def dispatch_status(plan: str | None = None) -> dict[str, Any]:
     total = data.get("tasks_total")
     if not (isinstance(total, int) and not isinstance(total, bool) and 0 <= total < 2**53):
         total = 0
-    landed = {t.get("id") for t in raw if (run := _current_run(t)) and _word(run[-1]) == "landed"}
+    landed = {
+        t["id"]
+        for t in raw
+        if isinstance(t.get("id"), str) and (run := _current_run(t)) and _word(run[-1]) == "landed"
+    }
     now = _when(data.get("now"))
     out = {
         "plan": _text(data.get("plan"), _DISPATCH_TEXT["text"]) or plan,
@@ -1375,21 +1379,24 @@ async def dispatch_status(plan: str | None = None) -> dict[str, Any]:
         "now": _text(data.get("now"), _DISPATCH_TEXT["word"]),
         "last_heard_at": _last_heard(raw),
         "tasks": [_dispatch_task(t, now, landed) for t in raw[:_DISPATCH_TASKS_MAX]],
-        "open_url": _console_link(f"open=dispatch:{quote(plan, safe='')}"),
+        "open_url": _console_link(f"open=dispatch:{plan}"),
     }
     _bound_dispatch(out)
     return out
 
 
-def _keep_rank(task: dict, first_asking: bool) -> int:
+def _keep_rank(task: dict, first_asking: bool, first_next: bool) -> int:
     """How long a task stays when the result is too big: the card counts landed and unstarted
-    tasks as plain squares but draws running, asking and failed ones as rows."""
+    tasks as plain squares but draws running, asking and failed ones as rows, and its Next line
+    names the first unstarted task. Pinned by the test_trim_keeps_* tests."""
     latest = task["latest"]
     phase = latest["phase"] if latest else ""
     if first_asking:
         return 3
     if phase in _IN_FLIGHT:
         return 2
+    if first_next:
+        return 1
     return 0 if phase in ("", "landed") else 1
 
 
@@ -1404,8 +1411,9 @@ def _bound_dispatch(out: dict) -> None:
             return
         task["question"] = None
     first = asking[0] if asking else None
+    first_next = next((t for t in tasks if t["latest"] is None), None)
     while _result_chars(out) > _FULL_LIST_CHARS and tasks:
-        ranks = [_keep_rank(t, t is first) for t in tasks]
+        ranks = [_keep_rank(t, t is first, t is first_next) for t in tasks]
         low = min(ranks)
         tasks.pop(max(i for i, r in enumerate(ranks) if r == low))
 

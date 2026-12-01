@@ -80,7 +80,7 @@ def test_real_shapes_pass_unchanged(check, good):
 
 
 @pytest.mark.parametrize(
-    "value", ["", ".", "..", "a/b", "a%2fb", "a b", "a?b", "a#b", "a\n", "a" * 201]
+    "value", ["", ".", "..", "...", "....", "a/b", "a%2fb", "a b", "a?b", "a#b", "a\n", "a" * 201]
 )
 def test_dispatch_plan_refuses_anything_but_one_safe_segment(value):
     with pytest.raises(ToolError, match="plan must be a plan name"):

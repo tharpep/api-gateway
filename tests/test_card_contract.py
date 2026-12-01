@@ -13,7 +13,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from mcp.server.fastmcp.exceptions import ToolError
 
-from app import mcp_server
+from app import mcp_server, notices
 from app.mcp_server import mcp
 from app.routers import calendar, homelab, services
 
@@ -800,6 +800,8 @@ TRAVERSALS = [
     "../board/command",
     "..",
     ".",
+    "...",
+    "....",
     "%2e%2e",
     "run/../../board/command",
     "run\\..\\..",
@@ -820,7 +822,7 @@ def test_a_bad_plan_is_refused_before_any_request(monkeypatch, plan):
     assert calls == []
 
 
-@pytest.mark.parametrize("plan", ["Old_Plan.v2", "a" * 200, "...", "run-12"])
+@pytest.mark.parametrize("plan", ["Old_Plan.v2", "a" * 200, ".hidden", "run.", "run-12"])
 def test_any_plan_name_sazed_accepts_safely_reaches_its_own_route(monkeypatch, plan):
     """A real httpx client sends each allowed name to /dispatch/plans/<name> and nowhere else,
     named directly or picked as the newest from Sazed's list."""
@@ -1108,3 +1110,65 @@ def test_a_step_with_no_tool_name_reads_as_its_text(monkeypatch):
     task["steps"] = [{**task["steps"][0], "tool": None, "text": "thinking it over"}]
     _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [task]})
     assert _status()["tasks"][0]["step"] == "thinking it over"
+
+
+def test_open_url_for_a_plan_passes_the_consoles_open_id_rule(monkeypatch):
+    """open_url carries the name as the console's OPEN_ID (notices.REF_ID) accepts it."""
+    _dispatch(monkeypatch, _dispatch_plan("Old_Plan.v2", 1))
+    url = _status({"plan": "Old_Plan.v2"})["open_url"]
+    assert url == "https://sazed.tail77c590.ts.net/?open=dispatch:Old_Plan.v2"
+    assert notices.REF_ID.fullmatch(url.rpartition(":")[2])
+
+
+@pytest.mark.parametrize("bad_id", [["x"], {"a": 1}, None, 7])
+def test_a_task_id_that_is_not_text_does_not_break_the_call(monkeypatch, bad_id):
+    tasks = [{**_dispatch_task(1, "landed"), "id": bad_id}, _dispatch_task(2, "running")]
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    out = _status()
+    assert [t["id"] for t in out["tasks"]] == ["", "t2"]
+    assert _schema_errors("DispatchRunWidget", out) == []
+
+
+def _fat(task: dict) -> dict:
+    """A task near every bound, so a few dozen of them pass 100,000 characters."""
+    return {**task, "id": f"{task['id']}-" + "i" * 190, "depends_on": ["d" * 200] * 10}
+
+
+def _trimmed(monkeypatch, tasks: list[dict]) -> list[str]:
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    result = asyncio.run(mcp.call_tool("dispatch_status", {"plan": "run"}))
+    assert len(result.content[0].text) * 2 <= 100_000
+    assert _schema_errors("DispatchRunWidget", result.structuredContent) == []
+    kept = [t["id"].partition("-")[0] for t in result.structuredContent["tasks"]]
+    assert len(kept) < len(tasks)
+    return kept
+
+
+def test_trim_keeps_the_next_task_over_landed_ones(monkeypatch):
+    """The review's repro: 97 landed, one asking, then the planned task the Next line names."""
+    tasks = [_fat(_dispatch_task(i, "landed")) for i in range(97)]
+    tasks += [_fat(_dispatch_task(97, "waiting")), _fat(_dispatch_task(98, "planned"))]
+    assert _trimmed(monkeypatch, tasks)[-2:] == ["t97", "t98"]
+
+
+def test_trim_keeps_the_first_asking_task_over_running_ones(monkeypatch):
+    tasks = [_fat(_dispatch_task(i, "running")) for i in range(60)]
+    tasks.append(_fat(_dispatch_task(60, "waiting")))
+    assert _trimmed(monkeypatch, tasks)[-1] == "t60"
+
+
+def test_trim_keeps_running_tasks_over_failed_ones(monkeypatch):
+    tasks = [_fat(_dispatch_task(i, "cleaned")) for i in range(60)]
+    for task in tasks:
+        task["rows"] = task["rows"][:2]
+    tasks.append(_fat(_dispatch_task(60, "running")))
+    kept = _trimmed(monkeypatch, tasks)
+    assert kept[-1] == "t60"
+
+
+def test_trim_keeps_failed_tasks_over_landed_ones(monkeypatch):
+    tasks = [_fat(_dispatch_task(i, "landed")) for i in range(60)]
+    failed = _fat(_dispatch_task(60, "cleaned"))
+    failed["rows"] = failed["rows"][:2]
+    tasks.append(failed)
+    assert _trimmed(monkeypatch, tasks)[-1] == "t60"
