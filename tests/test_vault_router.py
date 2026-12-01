@@ -66,6 +66,20 @@ def test_capture_source_defaults_to_console(http):
     assert fake.calls[0][1]["json"]["source"] == "console"
 
 
+def test_capture_sends_capture_id_only_when_given(http):
+    """A capture_id goes to the service; without one the args stay as an older service expects."""
+    fake = http.use(ok({"path": "inbox/a.md", "captured": True}))
+    body = {"content": "x", "capture_id": "a1b2c3d4-e5f6"}
+    assert http.post("/vault/capture", json=body).status_code == 201
+    assert fake.calls[0][1]["json"] == {
+        "content": "x",
+        "source": "console",
+        "capture_id": "a1b2c3d4-e5f6",
+    }
+    assert http.post("/vault/capture", json={"content": "x"}).status_code == 201
+    assert fake.calls[1][1]["json"] == {"content": "x", "source": "console"}
+
+
 def test_notes_posts_notes_verb_with_read_key(http):
     """Notes passes folders, query, limit and offset, and sends only the read key."""
     fake = http.use(ok({"notes": [{"path": "notes/a.md"}], "total": 1}))
@@ -104,6 +118,9 @@ def test_notes_defaults(http):
         {"content": "x", "source": "1console"},
         {"content": "x", "source": "a" * 51},
         {"content": "x", "source": ""},
+        {"content": "x", "capture_id": "short"},
+        {"content": "x", "capture_id": "a" * 65},
+        {"content": "x", "capture_id": "has space1"},
     ],
 )
 def test_capture_refuses_invalid_body(http, body):

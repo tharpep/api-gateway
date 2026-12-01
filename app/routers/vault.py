@@ -18,6 +18,7 @@ _TIMEOUT = 20.0
 class CaptureBody(BaseModel):
     content: str = Field(min_length=1, max_length=100000)
     source: str = Field(default="console", pattern=r"^[a-z][a-z0-9-]{0,49}$")
+    capture_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
 
 
 class RewriteBody(BaseModel):
@@ -85,12 +86,11 @@ async def _call(verb: str, key: str, body: dict[str, Any]) -> Any:
 
 @router.post("/capture", status_code=201)
 async def capture(body: CaptureBody):
-    """Capture a note into the vault inbox."""
-    return await _call(
-        "capture",
-        settings.vault_capture_key,
-        {"content": body.content, "source": body.source},
-    )
+    """Capture a note into the vault inbox; a repeated capture_id returns the first note."""
+    args: dict[str, Any] = {"content": body.content, "source": body.source}
+    if body.capture_id:
+        args["capture_id"] = body.capture_id
+    return await _call("capture", settings.vault_capture_key, args)
 
 
 @router.get("/notes")

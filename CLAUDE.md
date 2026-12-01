@@ -103,7 +103,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - Real accounts are entered through the API after deploy. They are never committed, because the repo is public.
 
 - `vault.py` — capture, list, read, rewrite and discard notes through the vault service on CT 109 (`VAULT_URL`; reads use `VAULT_API_KEY`).
-  - `POST /vault/capture` — writes a note into the vault's `inbox/`; needs `VAULT_CAPTURE_KEY`, a separate key from `VAULT_API_KEY`.
+  - `POST /vault/capture` — writes a note into the vault's `inbox/`; needs `VAULT_CAPTURE_KEY`, a separate key from `VAULT_API_KEY`. An optional `capture_id` (8-64 of `A-Za-z0-9-`, sent to the service only when set) makes a retry safe: a repeated id returns the first note instead of writing another.
   - `GET /vault/notes` — list notes; filters `folder` (`inbox` | `notes` | `claude`, repeatable), `q`, `limit`, `offset`, `topic` (at most 40 characters; sent to the service only when not empty, so an older notes service still answers), `pinned` (default false; sent as true only when set, for the same reason).
   - `GET /vault/note?path=` — read one note with its version (`VAULT_API_KEY`).
   - `PUT /vault/note` — body `{path, content, version}`; replaces the note if `version` still matches, else 409 with the service's `conflict` text; needs `VAULT_CAPTURE_KEY`.
