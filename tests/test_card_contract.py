@@ -796,12 +796,64 @@ def test_dispatch_status_with_no_plans_says_so(monkeypatch):
     assert calls == [("GET", "/dispatch/plans")]
 
 
-@pytest.mark.parametrize("plan", ["../board/command", "run?x=1", "run#x", "Run", "", "a" * 65])
+TRAVERSALS = [
+    "../board/command",
+    "..",
+    ".",
+    "%2e%2e",
+    "run/../../board/command",
+    "run\\..\\..",
+    "run?x=1",
+    "run#x",
+    "run\n",
+    "run plan",
+    "",
+    "a" * 201,
+]
+
+
+@pytest.mark.parametrize("plan", TRAVERSALS)
 def test_a_bad_plan_is_refused_before_any_request(monkeypatch, plan):
     calls = _dispatch(monkeypatch, _dispatch_plan("run", 2))
-    with pytest.raises(ToolError, match="plan must be a slug"):
+    with pytest.raises(ToolError, match="plan must be a plan name"):
         _status({"plan": plan})
     assert calls == []
+
+
+@pytest.mark.parametrize("plan", ["Old_Plan.v2", "a" * 200, "...", "run-12"])
+def test_any_plan_name_sazed_accepts_safely_reaches_its_own_route(monkeypatch, plan):
+    """A real httpx client sends each allowed name to /dispatch/plans/<name> and nowhere else,
+    named directly or picked as the newest from Sazed's list."""
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/dispatch/plans":
+            return httpx.Response(200, json=[{"plan": plan, "updated_at": DISPATCH_NOW}])
+        return httpx.Response(200, json=_dispatch_plan(plan, 2))
+
+    monkeypatch.setattr(mcp_server.settings, "sazed_url", "http://sazed.test")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(mcp_server, "get_client", lambda: client)
+    monkeypatch.setattr(mcp_server, "_sazed", REAL_SAZED)
+    assert _status({"plan": plan})["plan"] == plan
+    assert _status({})["plan"] == plan
+    assert [r.url.path for r in seen] == [
+        f"/dispatch/plans/{plan}",
+        "/dispatch/plans",
+        f"/dispatch/plans/{plan}",
+    ]
+
+
+@pytest.mark.parametrize("bad", TRAVERSALS)
+def test_the_newest_pick_skips_names_that_would_leave_the_route(monkeypatch, bad):
+    listed = [
+        {"plan": bad, "updated_at": "2026-12-01T11:59:00+00:00"},
+        {"plan": "run-2", "updated_at": "2026-12-01T09:00:00+00:00"},
+    ]
+    calls = _dispatch(monkeypatch, _dispatch_plan("run-2", 2), listed)
+    assert _status({})["plan"] == "run-2"
+    assert calls == [("GET", "/dispatch/plans"), ("GET", "/dispatch/plans/run-2")]
 
 
 def test_dispatch_status_asks_sazed_for_shape_2(monkeypatch):
@@ -828,6 +880,29 @@ def test_a_cleaned_task_has_no_latest(monkeypatch):
     out = _status()["tasks"][0]
     assert out["latest"] is None
     assert "question" not in out and "elapsed_s" not in out
+
+
+@pytest.mark.parametrize("before", ["running", "waiting"])
+def test_a_task_cleaned_mid_run_reads_cancelled(monkeypatch, before):
+    """Sazed stores a clean of a running or waiting task as state cancelled; that row is sent as
+    latest, so the card draws the task cancelled, as Plan Live's stateOf does."""
+    state = "running" if before == "running" else "needs_input"
+    rows = [
+        _row("t1", "running", "running", "sonnet / high", 10),
+        _row("t1", state, before, "working", 11),
+        _row("t1", "cancelled", "cleaned", "worktree and branch removed", 12),
+    ]
+    task = {**_dispatch_task(1, "planned"), "rows": rows}
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [task]})
+    out = _status()
+    assert out["tasks"][0]["latest"] == {
+        "state": "cancelled",
+        "phase": "cleaned",
+        "line": "worktree and branch removed",
+        "received_at": "2026-12-01T11:12:00+00:00",
+    }
+    assert "question" not in out["tasks"][0] and "elapsed_s" not in out["tasks"][0]
+    assert _schema_errors("DispatchRunWidget", out) == []
 
 
 def test_a_run_after_a_clean_is_the_current_run(monkeypatch):
@@ -943,3 +1018,93 @@ def test_dispatch_status_is_bounded(monkeypatch):
     assert out["tasks_total"] == 150 and 0 < len(out["tasks"]) <= 100
     assert len(out["tasks"][0]["question"]) == 5000
     assert _schema_errors("DispatchRunWidget", out) == []
+
+
+def test_the_asking_task_outlives_landed_ones(monkeypatch):
+    """The review's repro: 98 landed tasks, then one running and one asking with a 5,600-char
+    question. Past the bound, landed tasks go; the running and asking tasks and the question
+    stay."""
+    tasks = []
+    for i in range(98):
+        task = _dispatch_task(i, "landed")
+        task["steps"][-2]["text"] = "s" * 300
+        tasks.append({**task, "goal": "g" * 120})
+    tasks.append(_dispatch_task(98, "running"))
+    asking = _dispatch_task(99, "waiting")
+    asking["rows"][-1]["line"] = "q " * 2800
+    tasks.append(asking)
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    result = asyncio.run(mcp.call_tool("dispatch_status", {"plan": "run"}))
+    out = result.structuredContent
+    assert len(result.content[0].text) * 2 <= 100_000
+    ids = [t["id"] for t in out["tasks"]]
+    assert 0 < len(ids) < 100 and ids[-2:] == ["t98", "t99"]
+    assert len(out["tasks"][-1]["question"]) <= 5000
+    assert out["tasks"][-1]["question"].startswith("q q q")
+    assert all(t["latest"]["phase"] == "landed" for t in out["tasks"][:-2])
+    assert out["tasks_total"] == 100
+    assert _schema_errors("DispatchRunWidget", out) == []
+
+
+def test_later_questions_go_before_any_task(monkeypatch):
+    """12 asking tasks fit once the last few questions are dropped, so all 12 stay; questions go
+    from the end and the first stays whole."""
+    tasks = []
+    for i in range(12):
+        task = _dispatch_task(i, "waiting")
+        task["rows"][-1]["line"] = "q" * 9000
+        tasks.append(task)
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    out = _status()
+    questions = [t["question"] for t in out["tasks"]]
+    assert len(questions) == 12
+    assert len(questions[0]) == 5000
+    kept = questions.index(None)
+    assert 0 < kept < 12 and questions[kept:] == [None] * (12 - kept)
+
+
+def test_a_cut_keeps_pending_dependencies(monkeypatch):
+    """With 12 dependencies of which 11 landed, the pending one is among the 10 sent, so the
+    card never reads the task as ready."""
+    tasks = [_dispatch_task(i, "landed") for i in range(11)] + [_dispatch_task(11, "planned")]
+    deps = [f"t{i}" for i in range(12)]
+    tasks.append({**_dispatch_task(12, "planned"), "depends_on": deps})
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    last = _status()["tasks"][-1]
+    assert last["depends_on"] == deps[:9] + ["t11"]
+    assert last["depends_on_omitted"] == 2
+
+
+@pytest.mark.parametrize("reply", [[], None, "plan", 3])
+def test_a_plan_reply_that_is_not_an_object_is_refused(monkeypatch, reply):
+    _dispatch(monkeypatch, reply)
+    with pytest.raises(ToolError, match="is not an object"):
+        _status()
+
+
+@pytest.mark.parametrize("tasks", [["t1"], [None], {"id": "t1"}, "t1"])
+def test_tasks_that_are_not_objects_are_refused(monkeypatch, tasks):
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": tasks})
+    with pytest.raises(ToolError, match="not a list of objects"):
+        _status()
+
+
+def test_a_plan_list_that_is_not_a_list_is_refused(monkeypatch):
+    _dispatch(monkeypatch, {}, {"plans": []})
+    with pytest.raises(ToolError, match="not a list"):
+        _status({})
+
+
+@pytest.mark.parametrize("total", [float("inf"), float("nan"), 2**53, -1, "12", True, 3.0])
+def test_a_broken_tasks_total_falls_back_to_the_task_count(monkeypatch, total):
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 2), "tasks_total": total})
+    out = _status()
+    assert out["tasks_total"] == 2
+    assert _schema_errors("DispatchRunWidget", out) == []
+
+
+def test_a_step_with_no_tool_name_reads_as_its_text(monkeypatch):
+    task = _dispatch_task(1, "running")
+    task["steps"] = [{**task["steps"][0], "tool": None, "text": "thinking it over"}]
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [task]})
+    assert _status()["tasks"][0]["step"] == "thinking it over"

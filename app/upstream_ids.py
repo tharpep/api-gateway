@@ -13,6 +13,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 _REGISTRY_NAME = re.compile(r"[a-z][a-z0-9_-]{1,30}", re.ASCII)
+_DISPATCH_PLAN = re.compile(r"[A-Za-z0-9._-]{1,200}", re.ASCII)
 _BAKEOFF_ID = re.compile(r"[0-9a-f]{8}", re.ASCII)
 _UUID_TEXT = re.compile(
     r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
@@ -50,6 +51,22 @@ def slug(value: str, what: str = "slug") -> str:
     """A project or plan slug: lowercase a-z 0-9 and hyphens, starting with a letter or digit."""
     if not isinstance(value, str) or not _SLUG.fullmatch(value):
         raise _refuse(what, value, "a slug (a-z 0-9 -, starting with a letter or digit)")
+    return value
+
+
+def is_dispatch_plan(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(_DISPATCH_PLAN.fullmatch(value))
+        and value not in (".", "..")
+    )
+
+
+def dispatch_plan(value: str) -> str:
+    """A dispatch plan name: 1 to 200 of A-Z a-z 0-9 . _ -, never "." or "..", so it stays one
+    path segment under /dispatch/plans/."""
+    if not is_dispatch_plan(value):
+        raise _refuse("plan", value, 'a plan name (1-200 of A-Z a-z 0-9 . _ -, not "." or "..")')
     return value
 
 

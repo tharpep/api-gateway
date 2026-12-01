@@ -72,7 +72,16 @@ def test_card_id_keeps_its_kind():
         (ids.slug, "board-visibility"),
         (ids.registry_name, "change_opus-2"),
         (ids.bakeoff_id, "0a1b2c3d"),
+        (ids.dispatch_plan, "Old_Plan.v2"),
     ],
 )
 def test_real_shapes_pass_unchanged(check, good):
     assert check(good) == good
+
+
+@pytest.mark.parametrize(
+    "value", ["", ".", "..", "a/b", "a%2fb", "a b", "a?b", "a#b", "a\n", "a" * 201]
+)
+def test_dispatch_plan_refuses_anything_but_one_safe_segment(value):
+    with pytest.raises(ToolError, match="plan must be a plan name"):
+        ids.dispatch_plan(value)
