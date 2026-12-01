@@ -8,6 +8,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from jsonschema import Draft202012Validator
 from mcp.server.fastmcp.exceptions import ToolError
@@ -16,6 +17,7 @@ from app import mcp_server
 from app.mcp_server import mcp
 from app.routers import calendar, homelab, services
 
+REAL_SAZED = mcp_server._sazed
 SCHEMAS = json.loads((Path(__file__).parent / "card_schemas.json").read_text(encoding="utf-8"))
 
 PROGRESS = {"done": 1, "in_flight": 1, "needs_me": 0, "next": 2, "total": 4}
@@ -236,7 +238,107 @@ COMMANDS = {
     },
 }
 
+DISPATCH_NOW = "2026-12-01T12:00:00+00:00"
+QUESTION = "Should the parser accept tabs as indentation, or only spaces? " * 10
+
+
+def _row(task: str, state: str, phase: str, line: str, minute: int) -> dict:
+    return {
+        "plan": "run",
+        "task": task,
+        "ts": 1796000000.0 + minute * 60,
+        "state": state,
+        "line": line,
+        "ref": None,
+        "cost_usd": None,
+        "session": None,
+        "meta": {},
+        "received_at": f"2026-12-01T11:{minute:02d}:00+00:00",
+        "phase": phase,
+    }
+
+
+def _rows(task: str, kind: str) -> list[dict]:
+    """A task's rows as Sazed sends them under X-Sazed-Shape 2: run state plus dispatch's phase."""
+    start = _row(task, "running", "running", "sonnet / high", 10)
+    return {
+        "planned": [],
+        "running": [start],
+        "waiting": [start, _row(task, "needs_input", "waiting", QUESTION, 20)],
+        "landed": [
+            start,
+            _row(task, "succeeded", "done", "Added the parser.", 20),
+            _row(task, "succeeded", "landed", "merged into main", 21),
+        ],
+        "cleaned": [
+            start,
+            _row(task, "failed", "failed", "claude was not on PATH", 11),
+            _row(task, "failed", "cleaned", "worktree and branch removed", 12),
+        ],
+    }[kind]
+
+
+def _dispatch_task(i: int, kind: str) -> dict:
+    rows = _rows(f"t{i}", kind)
+    steps = [
+        {
+            "ts": 1796000000.0 + 600 + n,
+            "seq": n,
+            "kind": "tool" if n % 2 == 0 else "result",
+            "tool": "Bash" if n % 2 == 0 else None,
+            "text": f"poetry run pytest -q tests/test_{n}.py " + "x" * 260,
+            "error": False,
+            "received_at": "2026-12-01T11:15:00+00:00",
+        }
+        for n in range(80 if rows else 0)
+    ]
+    return {
+        "id": f"t{i}",
+        "goal": "Add the parser for plan files. " + "It reads every section and its rules. " * 50,
+        "owns": ["app/parser.py", "tests/test_parser.py"],
+        "model": "sonnet",
+        "profile": "implement",
+        "depends_on": [f"t{i - 1}"] if i > 1 else [],
+        "latest": rows[-1] if rows else None,
+        "rows": rows,
+        "steps": steps,
+        "tools": len(steps) // 2,
+    }
+
+
+DISPATCH_KINDS = ("landed", "running", "waiting", "planned", "cleaned")
+
+
+def _dispatch_plan(name: str, n: int) -> dict:
+    return {
+        "plan": name,
+        "repo": "tharpep/api-gateway",
+        "base": "main",
+        "host": "PryceSurface",
+        "project": "parser",
+        "board_plan": None,
+        "updated_at": "2026-12-01T11:21:00+00:00",
+        "tasks_total": n,
+        "states": {},
+        "phases": {},
+        "pr_url": None,
+        "pr_number": None,
+        "pr_head_sha": None,
+        "exported_at": None,
+        "now": DISPATCH_NOW,
+        "tasks": [_dispatch_task(i, DISPATCH_KINDS[i % 5]) for i in range(1, n + 1)],
+    }
+
+
+DISPATCH_PLANS = [
+    {"plan": "run-2", "updated_at": "2026-12-01T09:00:00+00:00", "tasks_total": 2},
+    {"plan": "run-12", "updated_at": "2026-12-01T11:00:00+00:00", "tasks_total": 12},
+    {"plan": "run-40", "updated_at": "2026-12-01T10:00:00+00:00", "tasks_total": 40},
+]
+
 SAZED = {
+    "/dispatch/plans": DISPATCH_PLANS,
+    **{f"/dispatch/plans/run-{n}": _dispatch_plan(f"run-{n}", n) for n in (2, 12, 40)},
     "/board/command": EMPTY_COMMAND,
     f"/board/item:{CARD_UUID}": {**CARD, "id": f"item:{CARD_UUID}"},
     f"/board/job:{JOB_UUID}": NO_PR_CARD,
@@ -303,6 +405,7 @@ SAMPLES = {
     "board_projects": [{}, {"detail": "full"}],
     "board_project": [{"slug": "parser"}, {"slug": "parser", "detail": "full"}],
     "board_command": [{}],
+    "dispatch_status": [{"plan": "run-2"}, {"plan": "run-12"}, {"plan": "run-40"}, {}],
     "board_card": [{"card_id": f"item:{CARD_UUID}"}, {"card_id": f"job:{JOB_UUID}"}],
 }
 
@@ -658,3 +761,185 @@ def test_nesting_too_deep_to_walk_falls_back_to_the_card(monkeypatch, nested):
     assert out["truncated"] and "extra" not in out
     assert out["title"] == CARD["title"] and out["pr"]["number"] == 7
     assert _schema_errors("PullRequestWidget", out) == []
+
+
+def _dispatch(monkeypatch, plan: dict, plans: list | None = None) -> list[tuple[str, str]]:
+    calls: list[tuple[str, str]] = []
+
+    async def sazed(method, path, body=None):
+        calls.append((method, path))
+        return plans if path == "/dispatch/plans" else plan
+
+    monkeypatch.setattr(mcp_server, "_sazed", sazed)
+    return calls
+
+
+def _status(args: dict | None = None) -> dict:
+    return asyncio.run(
+        mcp.call_tool("dispatch_status", {"plan": "run"} if args is None else args)
+    ).structuredContent
+
+
+def test_dispatch_status_takes_the_newest_plan(monkeypatch):
+    """With no plan, the plan with the latest updated_at is read, wherever Sazed lists it."""
+    calls = _dispatch(monkeypatch, _dispatch_plan("run-12", 12), DISPATCH_PLANS)
+    out = _status({})
+    assert calls == [("GET", "/dispatch/plans"), ("GET", "/dispatch/plans/run-12")]
+    assert out["plan"] == "run-12"
+    assert out["open_url"] == "https://sazed.tail77c590.ts.net/?open=dispatch:run-12"
+
+
+def test_dispatch_status_with_no_plans_says_so(monkeypatch):
+    calls = _dispatch(monkeypatch, {}, [])
+    with pytest.raises(ToolError, match="No dispatch plans yet$"):
+        _status({})
+    assert calls == [("GET", "/dispatch/plans")]
+
+
+@pytest.mark.parametrize("plan", ["../board/command", "run?x=1", "run#x", "Run", "", "a" * 65])
+def test_a_bad_plan_is_refused_before_any_request(monkeypatch, plan):
+    calls = _dispatch(monkeypatch, _dispatch_plan("run", 2))
+    with pytest.raises(ToolError, match="plan must be a slug"):
+        _status({"plan": plan})
+    assert calls == []
+
+
+def test_dispatch_status_asks_sazed_for_shape_2(monkeypatch):
+    """Without the header latest has no phase, and the card's schema refuses it."""
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_dispatch_plan("run-2", 2))
+
+    monkeypatch.setattr(mcp_server.settings, "sazed_url", "http://sazed.test")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(mcp_server, "get_client", lambda: client)
+    monkeypatch.setattr(mcp_server, "_sazed", REAL_SAZED)
+    _status({"plan": "run-2"})
+    assert [(r.method, r.url.path, r.headers["X-Sazed-Shape"]) for r in seen] == [
+        ("GET", "/dispatch/plans/run-2", "2")
+    ]
+
+
+def test_a_cleaned_task_has_no_latest(monkeypatch):
+    """Rows up to the last cleaned one are a finished run, so the card reads not started."""
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [_dispatch_task(1, "cleaned")]})
+    out = _status()["tasks"][0]
+    assert out["latest"] is None
+    assert "question" not in out and "elapsed_s" not in out
+
+
+def test_a_run_after_a_clean_is_the_current_run(monkeypatch):
+    """notes4-gateway-v1's shape: failed, cleaned, then a new run; latest and elapsed come from
+    the new run alone."""
+    rows = _rows("t1", "cleaned") + [_row("t1", "running", "running", "sonnet / high", 30)]
+    task = {**_dispatch_task(1, "running"), "rows": rows}
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [task]})
+    out = _status()["tasks"][0]
+    assert out["latest"] == {
+        "state": "running",
+        "phase": "running",
+        "line": "sonnet / high",
+        "received_at": "2026-12-01T11:30:00+00:00",
+    }
+    assert out["elapsed_s"] == 30 * 60
+
+
+def test_a_waiting_task_carries_its_question(monkeypatch):
+    """The whole line is the question; latest.line is cut to 160 characters."""
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "tasks": [_dispatch_task(1, "waiting")]})
+    out = _status()["tasks"][0]
+    assert out["question"] == QUESTION
+    assert out["latest"]["phase"] == "waiting" and out["latest"]["state"] == "needs_input"
+    assert len(out["latest"]["line"]) <= 160 and out["latest"]["line"].endswith("…")
+    assert out["elapsed_s"] == 50 * 60
+
+
+def test_dispatch_status_derives_before_dropping_rows_and_steps(monkeypatch):
+    """last_heard_at is the newest received_at over rows and steps; step is the last tool step;
+    a finished task has no elapsed time; rows, owns and steps are not sent."""
+    plan = {**_dispatch_plan("run", 2), "tasks": [_dispatch_task(1, "running")]}
+    plan["tasks"].append(_dispatch_task(2, "landed"))
+    plan["tasks"][0]["steps"][-2]["received_at"] = "2026-12-01T11:59:00+00:00"
+    _dispatch(monkeypatch, plan)
+    out = _status()
+    assert out["last_heard_at"] == "2026-12-01T11:59:00+00:00"
+    assert out["now"] == DISPATCH_NOW and out["tasks_total"] == 2
+    running, landed = out["tasks"]
+    assert running["step"].startswith("Bash: poetry run pytest -q tests/test_78.py")
+    assert len(running["step"]) <= 160
+    assert running["goal"] == "Add the parser for plan files."
+    assert running["tools"] == 40 and running["elapsed_s"] == 50 * 60
+    assert landed["latest"]["phase"] == "landed" and "elapsed_s" not in landed
+    assert not {"rows", "owns", "steps", "model"} & set(running)
+
+
+def test_a_plan_with_no_tasks_validates(monkeypatch):
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "repo": None, "now": None})
+    out = _status()
+    assert out["tasks"] == [] and out["last_heard_at"] is None and out["repo"] == ""
+    assert _schema_errors("DispatchRunWidget", out) == []
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [("id", 200), ("depends_on", 200), ("line", 160), ("question", 5000), ("repo", 200)],
+)
+def test_each_dispatch_bound_cuts_only_over_long_text(monkeypatch, field, limit):
+    """Text at its bound comes back whole; past it, the text is cut to the bound."""
+
+    def read(text: str) -> str:
+        task = _dispatch_task(1, "waiting")
+        task["rows"][-1]["line"] = text
+        task = {**task, "id": text, "depends_on": [text]}
+        _dispatch(monkeypatch, {**_dispatch_plan("run", 1), "repo": text, "tasks": [task]})
+        out = _status()
+        first = out["tasks"][0]
+        return {
+            "id": first["id"],
+            "depends_on": first["depends_on"][0],
+            "line": first["latest"]["line"],
+            "question": first["question"],
+            "repo": out["repo"],
+        }[field]
+
+    whole = "word " * (limit // 5 - 1) + "last"
+    assert len(whole) == limit - 1
+    assert read(whole + "s") == whole + "s"
+    over = read(whole + " more")
+    assert len(over) <= limit and over.endswith("…")
+
+
+def test_dispatch_lists_cap_only_past_their_bound(monkeypatch):
+    """10 dependencies and 100 tasks come whole; past that the extra is counted, not sent."""
+    deps = [f"t{i}" for i in range(12)]
+    tasks = [{**_dispatch_task(i, "planned"), "goal": "g", "depends_on": deps} for i in range(130)]
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks_total": 130, "tasks": tasks})
+    out = _status()
+    assert len(out["tasks"]) == 100 and out["tasks_total"] == 130
+    assert out["tasks"][0]["depends_on"] == deps[:10]
+    assert out["tasks"][0]["depends_on_omitted"] == 2
+    whole = [{**t, "depends_on": deps[:10]} for t in tasks[:100]]
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks": whole})
+    out = _status()
+    assert len(out["tasks"]) == 100 and out["tasks_total"] == 100
+    assert out["tasks"][0]["depends_on"] == deps[:10]
+    assert "depends_on_omitted" not in out["tasks"][0]
+
+
+def test_dispatch_status_is_bounded(monkeypatch):
+    """150 asking tasks with long ids, dependencies and questions fit 100,000 characters across
+    both copies; the first question stays at 5,000 and tasks_total counts every task."""
+    tasks = []
+    for i in range(150):
+        task = _dispatch_task(i, "waiting")
+        task["rows"][-1]["line"] = "q" * 9000
+        tasks.append({**task, "id": f"t{i}" + "i" * 400, "depends_on": ["d" * 400] * 20})
+    _dispatch(monkeypatch, {**_dispatch_plan("run", 0), "tasks_total": 150, "tasks": tasks})
+    result = asyncio.run(mcp.call_tool("dispatch_status", {"plan": "run"}))
+    out = result.structuredContent
+    assert len(result.content[0].text) * 2 <= 100_000
+    assert out["tasks_total"] == 150 and 0 < len(out["tasks"]) <= 100
+    assert len(out["tasks"][0]["question"]) == 5000
+    assert _schema_errors("DispatchRunWidget", out) == []
