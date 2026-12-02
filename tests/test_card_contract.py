@@ -1240,7 +1240,19 @@ def test_a_service_id_off_the_open_id_rule_gets_no_link(monkeypatch, sid):
 
 def test_a_down_service_link_adds_only_open_url(monkeypatch):
     """open_url is the one field a down row gains, so private rows look like the rest."""
-    row = _service("jellyseerr", private=True)
+    row = {
+        "id": "jellyseerr",
+        "name": "Jellyseerr",
+        "group": "apps",
+        "container": 100,
+        "lifecycle": "active",
+        "up": False,
+        "detail": "HTTP 502",
+        "since": "2026-11-20T10:00:00+00:00",
+        "in_maintenance": False,
+        "muted": False,
+        "notes": None,
+    }
     [out] = _services(monkeypatch, [row])
     assert out == {**row, "open_url": f"{CONSOLE}service:jellyseerr"}
 
@@ -1269,11 +1281,20 @@ def test_job_status_links_the_job_into_the_console():
     assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
 
 
-def test_delegate_code_task_links_the_new_job(monkeypatch):
+def test_delegate_code_task_links_the_new_job_under_the_same_id(monkeypatch):
+    """An uppercase id comes back lowercased in job_id and the link alike, so they agree."""
     _command(monkeypatch, {**JOB, "id": RUNNING_JOB_UUID.upper(), "status": "needs_approval"})
     args = {"repo": "owner/repo", "instruction": "Fix it"}
     out = asyncio.run(mcp.call_tool("delegate_code_task", args)).structuredContent
     assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+    assert out["job_id"] == RUNNING_JOB_UUID
+
+
+def test_list_jobs_job_id_matches_its_link(monkeypatch):
+    _command(monkeypatch, {"jobs": [{**JOBS["jobs"][1], "id": RUNNING_JOB_UUID.upper()}]})
+    [row] = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert row["job_id"] == RUNNING_JOB_UUID
+    assert row["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
 
 
 def test_list_jobs_links_each_job_with_a_uuid():
@@ -1296,10 +1317,32 @@ def _started(seconds_ago: int) -> str:
     return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
 
 
-@pytest.mark.parametrize("status", ["running", "needs_input"])
-def test_elapsed_s_counts_while_a_job_runs_or_waits(monkeypatch, status):
-    _command(monkeypatch, {**RUNNING_JOB, "status": status, "started_at": _started(90)})
+def test_elapsed_s_counts_while_a_job_runs(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": _started(90)})
     assert 90 <= _job_status(RUNNING_JOB_UUID)["elapsed_s"] < 100
+
+
+def test_a_waiting_job_reports_how_long_it_ran_not_how_long_it_waited(monkeypatch):
+    """A needs_input run ended when it asked: elapsed_s is finished_at - started_at."""
+    asked = datetime.now(UTC) - timedelta(days=2)
+    job = {
+        **RUNNING_JOB,
+        "status": "needs_input",
+        "started_at": (asked - timedelta(minutes=4)).isoformat(),
+        "finished_at": asked.isoformat(),
+    }
+    _command(monkeypatch, job)
+    assert _job_status(RUNNING_JOB_UUID)["elapsed_s"] == 240
+
+
+def test_a_waiting_job_with_no_finish_time_has_no_elapsed_s(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "status": "needs_input", "started_at": _started(90)})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_a_start_time_in_the_future_reads_as_zero(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": _started(-3600)})
+    assert _job_status(RUNNING_JOB_UUID)["elapsed_s"] == 0
 
 
 @pytest.mark.parametrize(
@@ -1329,16 +1372,17 @@ def test_tools_is_the_payloads_tool_call_count(monkeypatch, status):
         ("succeeded", {}),
         ("succeeded", {"tool_calls": "12"}),
         ("succeeded", {"tool_calls": True}),
+        ("succeeded", {"tool_calls": -1}),
     ],
 )
-def test_no_tools_while_a_run_is_unreported_or_the_count_is_not_an_int(monkeypatch, status, meta):
-    """The worker writes tool_calls when a run ends, so a running job's count is a stale one."""
+def test_no_tools_until_the_job_stops_or_when_the_count_is_not_a_count(monkeypatch, status, meta):
     _command(monkeypatch, {**RUNNING_JOB, "status": status, "meta": meta})
     assert "tools" not in _job_status(RUNNING_JOB_UUID)
 
 
 def test_the_running_sample_validates_with_its_new_fields(monkeypatch):
-    _command(monkeypatch, {**RUNNING_JOB, "status": "needs_input", "started_at": _started(5)})
+    job = {**RUNNING_JOB, "status": "needs_input", "started_at": _started(5)}
+    _command(monkeypatch, {**job, "finished_at": _started(1)})
     out = _job_status(RUNNING_JOB_UUID)
     assert {"open_url", "elapsed_s", "tools"} <= set(out)
     assert _schema_errors("JobWidget", out) == []

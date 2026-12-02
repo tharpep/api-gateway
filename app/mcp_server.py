@@ -726,8 +726,6 @@ _FINAL = {"succeeded", "failed", "cancelled", "timed_out"}
 # paused: a change job stopped by its timeout, tool cap or a worker restart; resume_job continues
 # it (Sazed plans/10 P1.7).
 _SETTLED = _FINAL | {"needs_input", "paused"}
-# As dispatch_status's _IN_FLIGHT: running, or waiting on Pryce's answer.
-_JOB_IN_FLIGHT = ("running", "needs_input")
 
 
 async def _sazed(method: str, path: str, body: dict | None = None) -> Any:
@@ -756,8 +754,9 @@ async def _sazed(method: str, path: str, body: dict | None = None) -> Any:
 
 
 def _job_view(job: dict) -> dict:
+    ref = _job_ref(job["id"])
     out = {
-        "job_id": job["id"],
+        "job_id": ref or job["id"],
         "status": job["status"],
         "kind": job["kind"],
         "model": job.get("model"),
@@ -773,15 +772,12 @@ def _job_view(job: dict) -> dict:
             out[key] = meta[key]
     if job.get("recent_steps"):
         out["recent_steps"] = job["recent_steps"]
-    if url := _job_url(job["id"]):
+    if ref and (url := _open_url("job", ref)):
         out["open_url"] = url
-    start = _when(job.get("started_at"))
-    if job["status"] in _JOB_IN_FLIGHT and start:
-        out["elapsed_s"] = max(0, int((datetime.now(UTC) - start).total_seconds()))
-    # The worker writes tool_calls only when a round ends, so while a round runs it would be the
-    # previous round's count.
+    if (elapsed := _job_elapsed(job)) is not None:
+        out["elapsed_s"] = elapsed
     tools = meta.get("tool_calls")
-    if job["status"] in _SETTLED and type(tools) is int:
+    if job["status"] in _SETTLED and type(tools) is int and tools >= 0:
         out["tools"] = tools
     if job["status"] == "needs_input":
         out["question"] = meta.get("question")
@@ -803,12 +799,27 @@ def _job_view(job: dict) -> dict:
     return out
 
 
-def _job_url(job_id: Any) -> str | None:
-    """The job's sheet in the console, or None unless job_id is a uuid."""
+def _job_ref(job_id: Any) -> str | None:
+    """The job id as a canonical uuid, or None when it is not one."""
     try:
-        return _open_url("job", ids.uuid_id(job_id, "job_id"))
+        return ids.uuid_id(job_id, "job_id")
     except ToolError:
         return None
+
+
+def _job_elapsed(job: dict) -> int | None:
+    """Seconds a running job has run, or the length of the run that stopped to ask (the console
+    job sheet's duration(started_at, finished_at)); None for any other job."""
+    if job["status"] == "running":
+        end = datetime.now(UTC)
+    elif job["status"] == "needs_input":
+        end = _when(job.get("finished_at"))
+    else:
+        return None
+    start = _when(job.get("started_at"))
+    if not start or not end:
+        return None
+    return max(0, int((end - start).total_seconds()))
 
 
 async def _wait(job: dict) -> dict:
@@ -830,8 +841,9 @@ async def research(
 ) -> dict[str, Any]:
     """Research a question on the web with Sazed's worker (Gemini 3.8 Flash via Antigravity,
     live Google Search, reads pages, cites sources). quick is about a minute, deep several
-    minutes. Returns the answer, or a job_id if it's still running. save_to_kb keeps the result
-    in Pryce's knowledge base (only when asked)."""
+    minutes. Returns the answer, or a job_id if it's still running, with open_url, elapsed_s
+    and tools as in job_status. save_to_kb keeps the result in Pryce's knowledge base (only
+    when asked)."""
     job = await _sazed(
         "POST",
         "/jobs/research",
@@ -844,7 +856,8 @@ async def research(
 async def second_opinion(subject: str, context: str = "") -> dict[str, Any]:
     """An independent second opinion from a different model family (Gemini) on a plan,
     decision, design or answer. Put the full thing to judge in `subject`. Returns a verdict,
-    concerns and alternatives, or a job_id if it's still running."""
+    concerns and alternatives, or a job_id if it's still running, with open_url, elapsed_s and
+    tools as in job_status."""
     job = await _sazed(
         "POST",
         "/jobs/second-opinion",
@@ -876,7 +889,8 @@ async def continue_job(job_id: str, instruction: str) -> dict[str, Any]:
     (a follow-up), a job waiting on a question (status needs_input: pass the answer), or a
     stopped job (cancelled, timed out or paused: pass new directions to redirect it; to just
     carry on with a paused job, use resume_job). On a change job,
-    the follow-up updates the same pull request (and waits for approval again)."""
+    the follow-up updates the same pull request (and waits for approval again). Returns the
+    job view with open_url, elapsed_s and tools as in job_status."""
     job = await _sazed(
         "POST",
         f"/jobs/{ids.uuid_id(job_id, 'job_id')}/continue",
@@ -889,7 +903,8 @@ async def continue_job(job_id: str, instruction: str) -> dict[str, Any]:
 async def resume_job(job_id: str) -> dict[str, Any]:
     """Resume a paused change job (stopped by its timeout, tool cap or a worker restart): the
     same agent session carries on in the same working copy and updates the same draft PR, which
-    is marked ready when the job finishes. Pryce approved the task already, so it queues at once."""
+    is marked ready when the job finishes. Pryce approved the task already, so it queues at once.
+    Returns the job view with open_url, elapsed_s and tools as in job_status."""
     job = await _sazed(
         "POST", f"/jobs/{ids.uuid_id(job_id, 'job_id')}/resume", {"requested_by": "mcp"}
     )
@@ -900,8 +915,9 @@ async def resume_job(job_id: str) -> dict[str, Any]:
 async def job_status(job_id: str) -> dict[str, Any]:
     """A worker job's status, its last few steps, its question if it's waiting on one
     (needs_input), and its result, PR link and CI state once available. open_url is the job's
-    sheet in the console; elapsed_s counts seconds since its run started while it runs or waits
-    on a question; tools is the tool-call count of its last finished run."""
+    sheet in the console; elapsed_s is the seconds it has run while running, or how long it ran
+    before asking when it waits on a question; tools is its tool-call count once it has
+    stopped."""
     return _job_view(await _sazed("GET", f"/jobs/{ids.uuid_id(job_id, 'job_id')}?events=false"))
 
 
@@ -949,7 +965,8 @@ async def promote_bakeoff(bakeoff_id: str, arm: str) -> dict[str, Any]:
 async def cancel_job(job_id: str) -> dict[str, Any]:
     """Stop a worker job (queued, running, waiting for approval, or waiting on a question).
     Its agent session is kept, so continue_job can redirect it with new directions a few
-    seconds later, once the worker has reported in."""
+    seconds later, once the worker has reported in. Returns the job view with open_url,
+    elapsed_s and tools as in job_status."""
     return _job_view(await _sazed("POST", f"/jobs/{ids.uuid_id(job_id, 'job_id')}/cancel"))
 
 
@@ -962,15 +979,16 @@ async def list_jobs(limit: int = 10) -> dict[str, Any]:
 
 
 def _job_row(job: dict) -> dict:
+    ref = _job_ref(job["id"])
     row = {
-        "job_id": job["id"],
+        "job_id": ref or job["id"],
         "kind": job["kind"],
         "status": job["status"],
         "title": job["title"],
         "created_at": job["created_at"],
         "preview": (job.get("result_preview") or job.get("error") or "")[:200],
     }
-    if url := _job_url(job["id"]):
+    if ref and (url := _open_url("job", ref)):
         row["open_url"] = url
     return row
 
