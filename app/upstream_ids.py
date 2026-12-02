@@ -55,7 +55,7 @@ def slug(value: str, what: str = "slug") -> str:
     return value
 
 
-def is_dispatch_plan(value: object) -> bool:
+def is_open_id(value: object) -> bool:
     """The console's OPEN_ID rule (notices.REF_ID), so open_url passes the card's openLink."""
     return isinstance(value, str) and bool(REF_ID.fullmatch(value))
 
@@ -63,7 +63,7 @@ def is_dispatch_plan(value: object) -> bool:
 def dispatch_plan(value: str) -> str:
     """A dispatch plan name: 1 to 200 of A-Z a-z 0-9 . _ -, never only dots, so it stays one
     path segment under /dispatch/plans/."""
-    if not is_dispatch_plan(value):
+    if not is_open_id(value):
         raise _refuse("plan", value, "a plan name (1-200 of A-Z a-z 0-9 . _ -, not only dots)")
     return value
 

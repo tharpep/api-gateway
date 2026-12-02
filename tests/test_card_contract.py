@@ -6,6 +6,7 @@ test regenerates from the Zod widget catalog. Copy it here whenever it changes.
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -117,6 +118,8 @@ def _project(cards: bool) -> dict:
     }
 
 
+RUNNING_JOB_UUID = "5d2c1f0e-0000-4000-8000-000000000003"
+
 JOB = {
     "id": "j1",
     "status": "succeeded",
@@ -139,8 +142,26 @@ JOBS = {
             "created_at": "2026-11-20T10:00:00Z",
             "result_preview": None,
             "error": None,
-        }
+        },
+        {
+            "id": RUNNING_JOB_UUID,
+            "kind": "code_task",
+            "status": "needs_input",
+            "title": "Fix the parser",
+            "created_at": "2026-11-20T10:00:00Z",
+            "result_preview": None,
+            "error": None,
+        },
     ]
+}
+
+RUNNING_JOB = {
+    **JOB,
+    "id": RUNNING_JOB_UUID,
+    "status": "running",
+    "result": None,
+    "started_at": "2026-11-20T10:00:00+00:00",
+    "meta": {"tool_calls": 12},
 }
 
 CARD_UUID = "4b1e0c2a-33ac-4055-aa8c-8c1f7b5541a7"
@@ -347,6 +368,7 @@ SAZED = {
     "/jobs/code-task": {**JOB, "status": "needs_approval", "result": None},
     "/jobs/5d2c1f0e-0000-4000-8000-000000000001?events=false": JOB,
     "/jobs?limit=10": JOBS,
+    f"/jobs/{RUNNING_JOB_UUID}?events=false": RUNNING_JOB,
 }
 
 STORAGE = {
@@ -400,7 +422,10 @@ SAMPLES = {
         }
     ],
     "delegate_code_task": [{"repo": "owner/repo", "instruction": "Fix it"}],
-    "job_status": [{"job_id": "5d2c1f0e-0000-4000-8000-000000000001"}],
+    "job_status": [
+        {"job_id": "5d2c1f0e-0000-4000-8000-000000000001"},
+        {"job_id": RUNNING_JOB_UUID},
+    ],
     "list_jobs": [{}],
     "board_projects": [{}, {"detail": "full"}],
     "board_project": [{"slug": "parser"}, {"slug": "parser", "detail": "full"}],
@@ -1172,3 +1197,148 @@ def test_trim_keeps_failed_tasks_over_landed_ones(monkeypatch):
     failed["rows"] = failed["rows"][:2]
     tasks.append(failed)
     assert _trimmed(monkeypatch, tasks)[-1] == "t60"
+
+
+CONSOLE = "https://sazed.tail77c590.ts.net/?open="
+
+
+def _services(monkeypatch, rows: list[dict]) -> list[dict]:
+    async def value(v):
+        return v
+
+    payload = {**SERVICES, "services": rows}
+    monkeypatch.setattr(services, "list_services", lambda group, compact: value(payload))
+    return asyncio.run(mcp.call_tool("homelab_services", {})).structuredContent["services"]
+
+
+def _service(sid: str, **state) -> dict:
+    return {"id": sid, "name": sid, "group": "apps", "up": False, "in_maintenance": False, **state}
+
+
+def test_homelab_services_links_only_down_services():
+    """The down service opens as ?open=service:<its own id>; the up one gets no open_url."""
+    up, down = asyncio.run(mcp.call_tool("homelab_services", {})).structuredContent["services"]
+    assert "open_url" not in up
+    assert down["open_url"] == f"{CONSOLE}service:b"
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{"up": True}, {"up": None}, {"in_maintenance": True}, {"lifecycle": "planned"}],
+)
+def test_services_the_card_does_not_draw_as_down_get_no_link(monkeypatch, state):
+    """Up, unknown, in-maintenance and planned services are not down on the Homelab card."""
+    [row] = _services(monkeypatch, [_service("jellyseerr", **state)])
+    assert "open_url" not in row
+
+
+@pytest.mark.parametrize("sid", ["a b", "..", "x/y", "a" * 201, "", None, 7])
+def test_a_service_id_off_the_open_id_rule_gets_no_link(monkeypatch, sid):
+    [row] = _services(monkeypatch, [_service(sid)])
+    assert "open_url" not in row
+
+
+def test_a_down_service_link_adds_only_open_url(monkeypatch):
+    """open_url is the one field a down row gains, so private rows look like the rest."""
+    row = _service("jellyseerr", private=True)
+    [out] = _services(monkeypatch, [row])
+    assert out == {**row, "open_url": f"{CONSOLE}service:jellyseerr"}
+
+
+def test_many_down_services_stay_bounded(monkeypatch):
+    rows = [_service(f"service-{i:03d}", detail="HTTP 502" * 10) for i in range(150)]
+    out = _services(monkeypatch, rows)
+    assert all(r["open_url"] == f"{CONSOLE}service:{r['id']}" for r in out)
+    result = asyncio.run(mcp.call_tool("homelab_services", {}))
+    assert len(result.content[0].text) * 2 <= 100_000
+    assert _schema_errors("HomelabWidget", result.structuredContent) == []
+
+
+def test_homelab_container_has_no_open_url():
+    """The console opens no container kind, so the Container card gets no console link."""
+    out = asyncio.run(mcp.call_tool("homelab_container", {"vmid": 104})).structuredContent
+    assert "open_url" not in out
+
+
+def _job_status(job_id: str) -> dict:
+    return asyncio.run(mcp.call_tool("job_status", {"job_id": job_id})).structuredContent
+
+
+def test_job_status_links_the_job_into_the_console():
+    out = _job_status(RUNNING_JOB_UUID)
+    assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+def test_delegate_code_task_links_the_new_job(monkeypatch):
+    _command(monkeypatch, {**JOB, "id": RUNNING_JOB_UUID.upper(), "status": "needs_approval"})
+    args = {"repo": "owner/repo", "instruction": "Fix it"}
+    out = asyncio.run(mcp.call_tool("delegate_code_task", args)).structuredContent
+    assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+def test_list_jobs_links_each_job_with_a_uuid():
+    """A row whose id is not a uuid gets no open_url; the others open as ?open=job:<uuid>."""
+    plain, linked = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert "open_url" not in plain
+    assert linked["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+@pytest.mark.parametrize("bad", ["j1", "../jobs", "", None, 7])
+def test_a_job_id_that_is_not_a_uuid_gets_no_link(monkeypatch, bad):
+    _command(monkeypatch, {**JOB, "id": bad})
+    assert "open_url" not in _job_status(RUNNING_JOB_UUID)
+    _command(monkeypatch, {"jobs": [{**JOBS["jobs"][0], "id": bad}]})
+    [row] = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert "open_url" not in row
+
+
+def _started(seconds_ago: int) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+
+
+@pytest.mark.parametrize("status", ["running", "needs_input"])
+def test_elapsed_s_counts_while_a_job_runs_or_waits(monkeypatch, status):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "started_at": _started(90)})
+    assert 90 <= _job_status(RUNNING_JOB_UUID)["elapsed_s"] < 100
+
+
+@pytest.mark.parametrize(
+    "status", ["succeeded", "failed", "cancelled", "timed_out", "paused", "queued"]
+)
+def test_no_elapsed_s_once_a_job_stops(monkeypatch, status):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "started_at": _started(90)})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_no_elapsed_s_without_a_start_time(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": None})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "needs_input", "paused"])
+def test_tools_is_the_payloads_tool_call_count(monkeypatch, status):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "meta": {"tool_calls": 12}})
+    assert _job_status(RUNNING_JOB_UUID)["tools"] == 12
+
+
+@pytest.mark.parametrize(
+    ("status", "meta"),
+    [
+        ("running", {"tool_calls": 12}),
+        ("needs_approval", {"tool_calls": 12}),
+        ("succeeded", {}),
+        ("succeeded", {"tool_calls": "12"}),
+        ("succeeded", {"tool_calls": True}),
+    ],
+)
+def test_no_tools_while_a_run_is_unreported_or_the_count_is_not_an_int(monkeypatch, status, meta):
+    """The worker writes tool_calls when a run ends, so a running job's count is a stale one."""
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "meta": meta})
+    assert "tools" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_the_running_sample_validates_with_its_new_fields(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "status": "needs_input", "started_at": _started(5)})
+    out = _job_status(RUNNING_JOB_UUID)
+    assert {"open_url", "elapsed_s", "tools"} <= set(out)
+    assert _schema_errors("JobWidget", out) == []
