@@ -1,3 +1,4 @@
+import base64
 import json
 
 import httpx
@@ -496,3 +497,123 @@ def test_mark_refuses_invalid_body(http, body):
     fake = http.use(ok({}))
     assert http.post("/vault/mark", json=body).status_code == 422
     assert fake.calls == []
+
+
+IMAGE = "attachments/2026-12/abc12345-1.webp"
+ATTACH = {"capture_id": "abc12345", "n": 1, "data": "UklGRg=="}
+
+
+def test_attach_posts_attach_verb_with_capture_key(http):
+    """Attach answers 201 with the service's JSON and sends only the capture key."""
+    reply = {"path": IMAGE, "type": "image/webp", "bytes": 4}
+    fake = http.use(ok(reply))
+    r = http.post("/vault/attachments", json=ATTACH)
+    assert r.status_code == 201
+    assert r.json() == reply
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/attach"
+    assert kwargs["json"] == ATTACH
+    assert kwargs["headers"] == {"X-Vault-Key": "capture-key"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {k: v for k, v in ATTACH.items() if k != "data"},
+        {**ATTACH, "capture_id": "short"},
+        {**ATTACH, "capture_id": "has space1"},
+        {**ATTACH, "n": 0},
+        {**ATTACH, "n": 11},
+        {**ATTACH, "data": ""},
+        {**ATTACH, "data": "x" * 7_000_001},
+    ],
+)
+def test_attach_refuses_invalid_body(http, body):
+    """A body outside the contract is a 422 and never reaches the service."""
+    fake = http.use(ok({}))
+    assert http.post("/vault/attachments", json=body).status_code == 422
+    assert fake.calls == []
+
+
+def test_attach_accepts_seven_million_characters(http):
+    """7,000,000 characters of data and n of 10 are inside the contract."""
+    http.use(ok({"path": IMAGE}))
+    body = {**ATTACH, "n": 10, "data": "x" * 7_000_000}
+    assert http.post("/vault/attachments", json=body).status_code == 201
+
+
+def test_attachment_returns_the_bytes_with_type_and_cache_headers(http):
+    """The image comes back decoded, typed by the service, nosniff and cached as immutable."""
+    fake = http.use(ok({"type": "image/webp", "data": base64.b64encode(b"RIFFimg").decode()}))
+    r = http.get("/vault/attachment", params={"path": IMAGE})
+    assert r.status_code == 200
+    assert r.content == b"RIFFimg"
+    assert r.headers["content-type"] == "image/webp"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/attachment"
+    assert kwargs["json"] == {"path": IMAGE}
+    assert kwargs["headers"] == {"X-Vault-Key": "read-key"}
+
+
+def test_a_missing_attachment_is_an_uncached_404(http):
+    """The service's "no image at" refusal is a 404 that is never cached."""
+    http.use(httpx.Response(403, json={"refused": f"no image at {IMAGE}"}))
+    r = http.get("/vault/attachment", params={"path": IMAGE})
+    assert r.status_code == 404
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_another_attachment_refusal_stays_403(http):
+    """A refusal that is not a missing image keeps its 403."""
+    http.use(httpx.Response(403, json={"refused": "not an attachment path"}))
+    assert http.get("/vault/attachment", params={"path": IMAGE}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "inbox/a.md",
+        "/attachments/2026-12/abc12345-1.webp",
+        "attachments/2026-12/../../inbox/a.md",
+        "attachments/2026-12/abc12345-11.webp",
+        "attachments/2026-12/abc12345-1.svg",
+        "attachments/2026-12/short-1.jpg",
+    ],
+)
+def test_attachment_refuses_any_other_path(http, path):
+    """A path outside the attachment pattern is a 422 and never reaches the service."""
+    fake = http.use(ok({}))
+    assert http.get("/vault/attachment", params={"path": path}).status_code == 422
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("result", [{"type": "image/png"}, {"type": "image/png", "data": "!!"}])
+def test_an_unreadable_image_is_502(http, result):
+    """A reply without base64 data is a 502."""
+    http.use(ok(result))
+    assert http.get("/vault/attachment", params={"path": IMAGE}).status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs", "key"),
+    [
+        ("post", "/vault/attachments", {"json": ATTACH}, "vault_capture_key"),
+        ("get", "/vault/attachment", {"params": {"path": IMAGE}}, "vault_api_key"),
+    ],
+)
+def test_attachment_routes_need_their_key(http, monkeypatch, method, path, kwargs, key):
+    """Attach needs the capture key and attachment the read key."""
+    fake = http.use(ok({}))
+    monkeypatch.setattr(settings, key, "")
+    assert getattr(http, method)(path, **kwargs).status_code == 503
+    assert fake.calls == []
+
+
+def test_notes_and_note_pass_images_through(http):
+    """The listing and one note keep the service's images list unchanged."""
+    http.use(ok({"notes": [{"path": "inbox/a.md", "images": [IMAGE]}], "total": 1}))
+    assert http.get("/vault/notes").json()["notes"][0]["images"] == [IMAGE]
+    http.use(ok({"path": "inbox/a.md", "images": [IMAGE]}))
+    assert http.get("/vault/note", params={"path": "inbox/a.md"}).json()["images"] == [IMAGE]

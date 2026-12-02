@@ -1,10 +1,12 @@
-"""Vault routes — capture, list, read, rewrite and discard notes through the vault service."""
+"""Vault routes — notes and their images, through the vault service."""
 
+import base64
+import binascii
 import json
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StrictBool
 
 from app.config import settings
@@ -13,12 +15,19 @@ from app.http_client import get_client
 router = APIRouter()
 
 _TIMEOUT = 20.0
+ATTACHMENT_PATH = r"^attachments/\d{4}-\d{2}/[A-Za-z0-9-]{8,64}-(10|[1-9])\.(webp|jpg|png)$"
 
 
 class CaptureBody(BaseModel):
     content: str = Field(min_length=1, max_length=100000)
     source: str = Field(default="console", pattern=r"^[a-z][a-z0-9-]{0,49}$")
     capture_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
+
+
+class AttachBody(BaseModel):
+    capture_id: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
+    n: int = Field(ge=1, le=10)
+    data: str = Field(min_length=1, max_length=7_000_000)
 
 
 class RewriteBody(BaseModel):
@@ -159,3 +168,35 @@ async def rewrite(body: RewriteBody):
 async def discard(path: str = Query(min_length=1, max_length=300)):
     """Discard a note."""
     return await _call("discard", settings.vault_capture_key, {"path": path})
+
+
+@router.post("/attachments", status_code=201)
+async def attach(body: AttachBody):
+    """Store one capture image (base64); a repeated capture_id and n returns the first file."""
+    return await _call("attach", settings.vault_capture_key, body.model_dump())
+
+
+@router.get("/attachment")
+async def attachment(path: str = Query(pattern=ATTACHMENT_PATH)):
+    """Return one stored image's bytes."""
+    try:
+        found = await _call("attachment", settings.vault_api_key, {"path": path})
+    except HTTPException as exc:
+        if exc.status_code == 403 and str(exc.detail).startswith("no image at"):
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})
+        raise
+    try:
+        data = base64.b64decode(found["data"], validate=True)
+        media_type = found["type"]
+    except (KeyError, TypeError, binascii.Error):
+        raise HTTPException(502, "Notes service returned an unreadable image")
+    # A stored file never changes (its name is its capture id and place), so it caches forever;
+    # nosniff keeps a browser from reading it as anything but the type the service checked.
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=31536000, immutable",
+        },
+    )
