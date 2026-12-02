@@ -6,6 +6,7 @@ test regenerates from the Zod widget catalog. Copy it here whenever it changes.
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -117,6 +118,8 @@ def _project(cards: bool) -> dict:
     }
 
 
+RUNNING_JOB_UUID = "5d2c1f0e-0000-4000-8000-000000000003"
+
 JOB = {
     "id": "j1",
     "status": "succeeded",
@@ -139,8 +142,26 @@ JOBS = {
             "created_at": "2026-11-20T10:00:00Z",
             "result_preview": None,
             "error": None,
-        }
+        },
+        {
+            "id": RUNNING_JOB_UUID,
+            "kind": "code_task",
+            "status": "needs_input",
+            "title": "Fix the parser",
+            "created_at": "2026-11-20T10:00:00Z",
+            "result_preview": None,
+            "error": None,
+        },
     ]
+}
+
+RUNNING_JOB = {
+    **JOB,
+    "id": RUNNING_JOB_UUID,
+    "status": "running",
+    "result": None,
+    "started_at": "2026-11-20T10:00:00+00:00",
+    "meta": {"tool_calls": 12},
 }
 
 CARD_UUID = "4b1e0c2a-33ac-4055-aa8c-8c1f7b5541a7"
@@ -347,6 +368,7 @@ SAZED = {
     "/jobs/code-task": {**JOB, "status": "needs_approval", "result": None},
     "/jobs/5d2c1f0e-0000-4000-8000-000000000001?events=false": JOB,
     "/jobs?limit=10": JOBS,
+    f"/jobs/{RUNNING_JOB_UUID}?events=false": RUNNING_JOB,
 }
 
 STORAGE = {
@@ -400,7 +422,10 @@ SAMPLES = {
         }
     ],
     "delegate_code_task": [{"repo": "owner/repo", "instruction": "Fix it"}],
-    "job_status": [{"job_id": "5d2c1f0e-0000-4000-8000-000000000001"}],
+    "job_status": [
+        {"job_id": "5d2c1f0e-0000-4000-8000-000000000001"},
+        {"job_id": RUNNING_JOB_UUID},
+    ],
     "list_jobs": [{}],
     "board_projects": [{}, {"detail": "full"}],
     "board_project": [{"slug": "parser"}, {"slug": "parser", "detail": "full"}],
@@ -1172,3 +1197,192 @@ def test_trim_keeps_failed_tasks_over_landed_ones(monkeypatch):
     failed["rows"] = failed["rows"][:2]
     tasks.append(failed)
     assert _trimmed(monkeypatch, tasks)[-1] == "t60"
+
+
+CONSOLE = "https://sazed.tail77c590.ts.net/?open="
+
+
+def _services(monkeypatch, rows: list[dict]) -> list[dict]:
+    async def value(v):
+        return v
+
+    payload = {**SERVICES, "services": rows}
+    monkeypatch.setattr(services, "list_services", lambda group, compact: value(payload))
+    return asyncio.run(mcp.call_tool("homelab_services", {})).structuredContent["services"]
+
+
+def _service(sid: str, **state) -> dict:
+    return {"id": sid, "name": sid, "group": "apps", "up": False, "in_maintenance": False, **state}
+
+
+def test_homelab_services_links_only_down_services():
+    """The down service opens as ?open=service:<its own id>; the up one gets no open_url."""
+    up, down = asyncio.run(mcp.call_tool("homelab_services", {})).structuredContent["services"]
+    assert "open_url" not in up
+    assert down["open_url"] == f"{CONSOLE}service:b"
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{"up": True}, {"up": None}, {"in_maintenance": True}, {"lifecycle": "planned"}],
+)
+def test_services_the_card_does_not_draw_as_down_get_no_link(monkeypatch, state):
+    """Up, unknown, in-maintenance and planned services are not down on the Homelab card."""
+    [row] = _services(monkeypatch, [_service("jellyseerr", **state)])
+    assert "open_url" not in row
+
+
+@pytest.mark.parametrize("sid", ["a b", "..", "x/y", "a" * 201, "", None, 7])
+def test_a_service_id_off_the_open_id_rule_gets_no_link(monkeypatch, sid):
+    [row] = _services(monkeypatch, [_service(sid)])
+    assert "open_url" not in row
+
+
+def test_a_down_service_link_adds_only_open_url(monkeypatch):
+    """open_url is the one field a down row gains, so private rows look like the rest."""
+    row = {
+        "id": "jellyseerr",
+        "name": "Jellyseerr",
+        "group": "apps",
+        "container": 100,
+        "lifecycle": "active",
+        "up": False,
+        "detail": "HTTP 502",
+        "since": "2026-11-20T10:00:00+00:00",
+        "in_maintenance": False,
+        "muted": False,
+        "notes": None,
+    }
+    [out] = _services(monkeypatch, [row])
+    assert out == {**row, "open_url": f"{CONSOLE}service:jellyseerr"}
+
+
+def test_many_down_services_stay_bounded(monkeypatch):
+    rows = [_service(f"service-{i:03d}", detail="HTTP 502" * 10) for i in range(150)]
+    out = _services(monkeypatch, rows)
+    assert all(r["open_url"] == f"{CONSOLE}service:{r['id']}" for r in out)
+    result = asyncio.run(mcp.call_tool("homelab_services", {}))
+    assert len(result.content[0].text) * 2 <= 100_000
+    assert _schema_errors("HomelabWidget", result.structuredContent) == []
+
+
+def test_homelab_container_has_no_open_url():
+    """The console opens no container kind, so the Container card gets no console link."""
+    out = asyncio.run(mcp.call_tool("homelab_container", {"vmid": 104})).structuredContent
+    assert "open_url" not in out
+
+
+def _job_status(job_id: str) -> dict:
+    return asyncio.run(mcp.call_tool("job_status", {"job_id": job_id})).structuredContent
+
+
+def test_job_status_links_the_job_into_the_console():
+    out = _job_status(RUNNING_JOB_UUID)
+    assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+def test_delegate_code_task_links_the_new_job_under_the_same_id(monkeypatch):
+    """An uppercase id comes back lowercased in job_id and the link alike, so they agree."""
+    _command(monkeypatch, {**JOB, "id": RUNNING_JOB_UUID.upper(), "status": "needs_approval"})
+    args = {"repo": "owner/repo", "instruction": "Fix it"}
+    out = asyncio.run(mcp.call_tool("delegate_code_task", args)).structuredContent
+    assert out["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+    assert out["job_id"] == RUNNING_JOB_UUID
+
+
+def test_list_jobs_job_id_matches_its_link(monkeypatch):
+    _command(monkeypatch, {"jobs": [{**JOBS["jobs"][1], "id": RUNNING_JOB_UUID.upper()}]})
+    [row] = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert row["job_id"] == RUNNING_JOB_UUID
+    assert row["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+def test_list_jobs_links_each_job_with_a_uuid():
+    """A row whose id is not a uuid gets no open_url; the others open as ?open=job:<uuid>."""
+    plain, linked = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert "open_url" not in plain
+    assert linked["open_url"] == f"{CONSOLE}job:{RUNNING_JOB_UUID}"
+
+
+@pytest.mark.parametrize("bad", ["j1", "../jobs", "", None, 7])
+def test_a_job_id_that_is_not_a_uuid_gets_no_link(monkeypatch, bad):
+    _command(monkeypatch, {**JOB, "id": bad})
+    assert "open_url" not in _job_status(RUNNING_JOB_UUID)
+    _command(monkeypatch, {"jobs": [{**JOBS["jobs"][0], "id": bad}]})
+    [row] = asyncio.run(mcp.call_tool("list_jobs", {})).structuredContent["jobs"]
+    assert "open_url" not in row
+
+
+def _started(seconds_ago: int) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+
+
+def test_elapsed_s_counts_while_a_job_runs(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": _started(90)})
+    assert 90 <= _job_status(RUNNING_JOB_UUID)["elapsed_s"] < 100
+
+
+def test_a_waiting_job_reports_how_long_it_ran_not_how_long_it_waited(monkeypatch):
+    """A needs_input run ended when it asked: elapsed_s is finished_at - started_at."""
+    asked = datetime.now(UTC) - timedelta(days=2)
+    job = {
+        **RUNNING_JOB,
+        "status": "needs_input",
+        "started_at": (asked - timedelta(minutes=4)).isoformat(),
+        "finished_at": asked.isoformat(),
+    }
+    _command(monkeypatch, job)
+    assert _job_status(RUNNING_JOB_UUID)["elapsed_s"] == 240
+
+
+def test_a_waiting_job_with_no_finish_time_has_no_elapsed_s(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "status": "needs_input", "started_at": _started(90)})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_a_start_time_in_the_future_reads_as_zero(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": _started(-3600)})
+    assert _job_status(RUNNING_JOB_UUID)["elapsed_s"] == 0
+
+
+@pytest.mark.parametrize(
+    "status", ["succeeded", "failed", "cancelled", "timed_out", "paused", "queued"]
+)
+def test_no_elapsed_s_once_a_job_stops(monkeypatch, status):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "started_at": _started(90)})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_no_elapsed_s_without_a_start_time(monkeypatch):
+    _command(monkeypatch, {**RUNNING_JOB, "started_at": None})
+    assert "elapsed_s" not in _job_status(RUNNING_JOB_UUID)
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "needs_input", "paused"])
+def test_tools_is_the_payloads_tool_call_count(monkeypatch, status):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "meta": {"tool_calls": 12}})
+    assert _job_status(RUNNING_JOB_UUID)["tools"] == 12
+
+
+@pytest.mark.parametrize(
+    ("status", "meta"),
+    [
+        ("running", {"tool_calls": 12}),
+        ("needs_approval", {"tool_calls": 12}),
+        ("succeeded", {}),
+        ("succeeded", {"tool_calls": "12"}),
+        ("succeeded", {"tool_calls": True}),
+        ("succeeded", {"tool_calls": -1}),
+    ],
+)
+def test_no_tools_until_the_job_stops_or_when_the_count_is_not_a_count(monkeypatch, status, meta):
+    _command(monkeypatch, {**RUNNING_JOB, "status": status, "meta": meta})
+    assert "tools" not in _job_status(RUNNING_JOB_UUID)
+
+
+def test_the_running_sample_validates_with_its_new_fields(monkeypatch):
+    job = {**RUNNING_JOB, "status": "needs_input", "started_at": _started(5)}
+    _command(monkeypatch, {**job, "finished_at": _started(1)})
+    out = _job_status(RUNNING_JOB_UUID)
+    assert {"open_url", "elapsed_s", "tools"} <= set(out)
+    assert _schema_errors("JobWidget", out) == []
