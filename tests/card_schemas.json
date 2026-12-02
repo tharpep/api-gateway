@@ -50,6 +50,60 @@
                 "boolean",
                 "null"
               ]
+            },
+            "group": {
+              "description": "sazed, apps or infra",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "container": {
+              "description": "The Proxmox container it runs in",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lifecycle": {
+              "description": "active or planned",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "The last check's result, such as HTTP 502",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "since": {
+              "description": "ISO time the service entered its current state",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "muted": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "open_url": {
+              "description": "The service in the console, https, as ?open=service:<id>",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -57,6 +111,13 @@
             "name"
           ]
         }
+      },
+      "last_cycle_at": {
+        "description": "ISO time of the last health check",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -128,6 +189,18 @@
             },
             "free_bytes": {
               "type": "number"
+            },
+            "used_bytes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -146,6 +219,65 @@
               "null"
             ]
           },
+          "pool": {
+            "description": "The pool behind the media disk",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "bytes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "count"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "movies": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "bytes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "count"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "downloads": {
             "anyOf": [
               {
@@ -158,10 +290,34 @@
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
+                      },
+                      "bytes": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
                       }
                     },
                     "required": [
                       "count"
+                    ]
+                  },
+                  "torrents": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bytes": {
+                    "type": [
+                      "number",
+                      "null"
                     ]
                   }
                 },
@@ -175,6 +331,50 @@
             ]
           }
         }
+      },
+      "containers": {
+        "description": "Each container's disk use",
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "vmid": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "used_bytes": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "total_bytes": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "vmid",
+                "name",
+                "status"
+              ]
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -225,6 +425,95 @@
         "type": [
           "number",
           "null"
+        ]
+      },
+      "cpus": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "uptime_seconds": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "config": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "cores": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "memory_mb": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "swap_mb": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "onboot": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "unprivileged": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "recent_lifecycle": {
+        "description": "Recent start, stop and reboot tasks",
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "start_time": {
+                  "description": "Unix seconds",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          {
+            "type": "null"
+          }
         ]
       }
     },
@@ -296,6 +585,20 @@
               "type": "string"
             },
             "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "description": "research, second_opinion or code",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at": {
+              "description": "ISO time",
               "type": [
                 "string",
                 "null"
