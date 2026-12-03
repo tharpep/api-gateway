@@ -419,7 +419,15 @@ SAMPLES = {
             "stats": [{"label": "PRs", "value": "4"}] * 4,
             "rows": [{"label": "Same label", "value": "x", "tone": "attention"}] * 6,
             "note": "A note",
-        }
+        },
+        {
+            "title": "Disk",
+            "stats": [
+                {"label": "Used", "value": "42 GB", "value_num": 42, "max": 100},
+                {"label": "Backups", "value": "fresh", "tone": "ok"},
+            ],
+            "rows": [{"label": "CI", "value": "green", "tone": "ok"}],
+        },
     ],
     "delegate_code_task": [{"repo": "owner/repo", "instruction": "Fix it"}],
     "job_status": [
@@ -540,6 +548,14 @@ def test_show_card_refuses_more_than_the_card_draws(field, limit):
     entry = {"label": "x", "value": "1"}
     with pytest.raises(ToolError, match=field):
         asyncio.run(mcp.call_tool("show_card", {"title": "t", field: [entry] * (limit + 1)}))
+
+
+@pytest.mark.parametrize("bad_max", [0, -5])
+def test_show_card_refuses_a_meter_without_a_positive_max(bad_max):
+    """The card schema needs max > 0, so a zero or negative max fails with a reason."""
+    stat = {"label": "x", "value": "1", "value_num": 1, "max": bad_max}
+    with pytest.raises(ToolError, match="max"):
+        asyncio.run(mcp.call_tool("show_card", {"title": "t", "stats": [stat]}))
 
 
 def _command(monkeypatch, payload: dict) -> list[tuple[str, str]]:

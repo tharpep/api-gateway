@@ -314,13 +314,15 @@ _PHONE_PRIORITY = {
 }
 
 
-_Tone = Literal["normal", "attention", "problem"]
+_Tone = Literal["normal", "ok", "attention", "problem"]
 
 
 class CardStat(BaseModel):
     label: str
     value: str
     tone: _Tone | None = None
+    value_num: float | None = None
+    max: float | None = Field(default=None, gt=0)
 
 
 class CardRow(BaseModel):
@@ -340,8 +342,9 @@ async def show_card(
 ) -> dict[str, Any]:
     """Draw a short summary card in the chat, for a few numbers or rows that read better as a
     card than as prose. Skip it for long content, and when another tool already draws a card.
-    stats: up to 4 of {label, value, tone}, where value is a string. rows: up to 6 of
-    {label, value, tone}, where value is optional. tone: leave unset for healthy things,
+    stats: up to 4 of {label, value, tone, value_num, max}, where value is the display string;
+    set value_num and max (> 0) together to draw a meter. rows: up to 6 of {label, value, tone},
+    where value is optional. tone: leave unset for healthy things, "ok" marks a good result,
     "attention" means waiting on Pryce, "problem" means broken. Hosts that can't draw cards just
     get the data back."""
     return {
