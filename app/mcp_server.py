@@ -321,8 +321,17 @@ class CardStat(BaseModel):
     label: str
     value: str
     tone: _Tone | None = None
-    value_num: float | None = None
-    max: float | None = Field(default=None, gt=0)
+    value_num: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="The value as a number; with max, the card draws a bar",
+    )
+    max: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="The bar's full scale; with value_num, the card draws a bar",
+    )
 
 
 class CardRow(BaseModel):
