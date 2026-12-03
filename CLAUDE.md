@@ -104,14 +104,14 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
 
 - `vault.py` — capture, list, read, rewrite and discard notes, and store and read their images, through the vault service on CT 109 (`VAULT_URL`; reads use `VAULT_API_KEY`).
   - `POST /vault/capture` — writes a note into the vault's `inbox/`; needs `VAULT_CAPTURE_KEY`, a separate key from `VAULT_API_KEY`. An optional `capture_id` (8-64 of `A-Za-z0-9-`, sent to the service only when set) makes a retry safe: a repeated id returns the first note instead of writing another.
-  - `GET /vault/notes` — list notes, each with its `images` paths; filters `folder` (`inbox` | `notes` | `claude`, repeatable), `q`, `limit`, `offset`, `topic` (at most 40 characters; sent to the service only when not empty, so an older notes service still answers), `pinned` (default false; sent as true only when set, for the same reason).
-  - `GET /vault/note?path=` — read one note with its version and `images` paths (`VAULT_API_KEY`).
+  - `GET /vault/notes` — list notes, each with its `images` paths and `image_text` (the text Sazed read in them, or null); filters `folder` (`inbox` | `notes` | `claude`, repeatable), `q`, `limit`, `offset`, `topic` (at most 40 characters; sent to the service only when not empty, so an older notes service still answers), `pinned` (default false; sent as true only when set, for the same reason).
+  - `GET /vault/note?path=` — read one note with its version, `images` paths and `image_text` (`VAULT_API_KEY`).
   - `POST /vault/attachments` — body `{capture_id, n, data}` (base64, at most 7,000,000 characters); stores one capture image through the `attach` verb and answers 201 with its `path`, `type` and `bytes`. A repeated `capture_id` and `n` returns the first file. Needs `VAULT_CAPTURE_KEY`.
   - `GET /vault/attachment?path=` — one stored image's bytes with the service's type, `nosniff`, and `private, max-age=31536000, immutable` caching (`VAULT_API_KEY`). A path outside `attachments/<yyyy-mm>/<capture_id>-<n>.<webp|jpg|png>` is a 422; a missing image is a 404 with `no-store`.
   - `PUT /vault/note` — body `{path, content, version}`; replaces the note if `version` still matches, else 409 with the service's `conflict` text; needs `VAULT_CAPTURE_KEY`.
   - `DELETE /vault/note?path=` — discard a note; needs `VAULT_CAPTURE_KEY`.
   - `GET /vault/topics` — list the topics notes are filed under (`VAULT_API_KEY`).
-  - `POST /vault/file` — body `{path, topic, reason, kind, filer}`; files a note under a topic through the `file_under` verb. Sazed calls it, so it uses `VAULT_API_KEY`.
+  - `POST /vault/file` — body `{path, topic, reason, kind, filer, image_text}`; files a note under a topic through the `file_under` verb. `image_text` (at most 4,000 characters) is the text Sazed read in the note's images; it is sent to the service only when not empty. Sazed calls it, so it uses `VAULT_API_KEY`.
   - `POST /vault/move` — body `{path, topic}`; moves a note to a topic through the `move_to` verb. The console calls it for the human, so it needs `VAULT_CAPTURE_KEY`.
   - `POST /vault/mark` — body `{path, pinned, list}`; sets the marks given through the `mark` verb. Each mark is a strict bool or absent, and an absent mark is not sent. The console calls it for the human, so it needs `VAULT_CAPTURE_KEY`.
   - Capture, rewrite, discard, file, move, mark and the image routes are REST-only: no MCP tool wraps them, so no agent tool can change a note in the vault's `inbox/` or `notes/`.

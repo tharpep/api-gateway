@@ -398,6 +398,15 @@ def test_file_kind_and_filer_default_empty(http):
     assert fake.calls[0][1]["json"] == {**body, "kind": "", "filer": ""}
 
 
+def test_file_forwards_image_text_when_set(http):
+    """The text read in a note's images reaches file_under; empty, it is left out."""
+    fake = http.use(ok({"filed": True}))
+    assert http.post("/vault/file", json={**FILE, "image_text": "MILK 2.49"}).status_code == 200
+    assert fake.calls[0][1]["json"] == {**FILE, "image_text": "MILK 2.49"}
+    assert http.post("/vault/file", json={**FILE, "image_text": ""}).status_code == 200
+    assert "image_text" not in fake.calls[1][1]["json"]
+
+
 def test_move_posts_move_to_verb_with_capture_key(http):
     """Moving passes path and topic, sends only the capture key and answers 200."""
     fake = http.use(ok({"path": "notes/cooking/a.md", "moved": True}))
@@ -422,6 +431,7 @@ def test_move_posts_move_to_verb_with_capture_key(http):
         ("/vault/file", {**FILE, "reason": "r" * 301}),
         ("/vault/file", {**FILE, "kind": "k" * 21}),
         ("/vault/file", {**FILE, "filer": "f" * 21}),
+        ("/vault/file", {**FILE, "image_text": "i" * 4001}),
         ("/vault/move", {"topic": "cooking"}),
         ("/vault/move", {**MOVE, "path": ""}),
         ("/vault/move", {**MOVE, "path": "x" * 301}),

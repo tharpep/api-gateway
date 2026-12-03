@@ -42,6 +42,7 @@ class FileBody(BaseModel):
     reason: str = Field(min_length=1, max_length=300)
     kind: str = Field(default="", max_length=20)
     filer: str = Field(default="", max_length=20)
+    image_text: str = Field(default="", max_length=4000)
 
 
 class MoveBody(BaseModel):
@@ -129,7 +130,9 @@ async def topics():
 @router.post("/file")
 async def file_under(body: FileBody):
     """File a note under a topic, with the reason (Sazed's route)."""
-    return await _call("file_under", settings.vault_api_key, body.model_dump())
+    # Sent only when set, so an older notes service still answers.
+    args = body.model_dump(exclude=None if body.image_text else {"image_text"})
+    return await _call("file_under", settings.vault_api_key, args)
 
 
 @router.post("/move")
