@@ -239,6 +239,7 @@ for _widget in (
     "NeedsYouWidget",
     "PullRequestWidget",
     "DispatchRunWidget",
+    "TaskWidget",
 ):
     _register_card(_widget)
 
@@ -524,7 +525,7 @@ async def _task_list_id(name: str | None) -> str:
     raise ToolError(f"No task list named {name!r}. Lists: {', '.join(i.title for i in lists)}")
 
 
-@mcp.tool(annotations=_READ)
+@mcp.tool(meta=_card("TaskWidget"), annotations=_READ)
 async def tasks_list(list: str | None = None, include_completed: bool = False) -> dict:
     """Google Tasks in one list, by title or id (default list when omitted). Open tasks only
     unless include_completed. An unknown list name returns the available list titles."""

@@ -16,7 +16,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from app import mcp_server, notices
 from app.mcp_server import mcp
-from app.routers import calendar, homelab, services
+from app.routers import calendar, homelab, services, tasks
 
 REAL_SAZED = mcp_server._sazed
 SCHEMAS = json.loads((Path(__file__).parent / "card_schemas.json").read_text(encoding="utf-8"))
@@ -407,12 +407,39 @@ SERVICES = {
     ],
 }
 
+TASK_LISTS = [
+    tasks.TaskList(id="l1", title="Errands"),
+    tasks.TaskList(id="l2", title="Empty"),
+    tasks.TaskList(id="l3", title="Backlog"),
+]
+
+
+def _task(i: int, list_name: str, status: str = "needsAction", **fields) -> tasks.Task:
+    return tasks.Task(id=f"t{i}", title=f"Task {i}", status=status, list_name=list_name, **fields)
+
+
+TASKS_BY_LIST = {
+    "@default": [
+        _task(1, "Errands", due="2026-12-01T00:00:00.000Z", notes="Bring the form"),
+        _task(2, "Errands", due="2026-12-03T00:00:00.000Z"),
+        _task(3, "Errands"),
+        _task(4, "Errands", status="completed"),
+    ],
+    "l1": [_task(1, "Errands")],
+    "l2": [],
+    "l3": [
+        _task(i, "Backlog", due=None if i % 5 == 4 else f"2026-12-{i % 28 + 1:02d}T00:00:00.000Z")
+        for i in range(40)
+    ],
+}
+
 # One or more calls per card tool. A new card tool fails test_every_card_tool_has_a_sample.
 SAMPLES = {
     "homelab_storage": [{}],
     "homelab_services": [{}],
     "homelab_container": [{"vmid": 104}],
     "calendar_today": [{}],
+    "tasks_list": [{}, {"list": "Empty"}, {"list": "Backlog"}, {"include_completed": True}],
     "show_card": [
         {
             "title": "Week",
@@ -467,6 +494,16 @@ def upstreams(monkeypatch):
         count=1,
     )
     monkeypatch.setattr(calendar, "get_today", lambda: value(today))
+
+    def task_lists():
+        return value({"lists": TASK_LISTS, "count": len(TASK_LISTS)})
+
+    def list_tasks(list_id, include_completed=False):
+        rows = [t for t in TASKS_BY_LIST[list_id] if include_completed or t.status != "completed"]
+        return value({"tasks": rows, "count": len(rows)})
+
+    monkeypatch.setattr(tasks, "get_task_lists", task_lists)
+    monkeypatch.setattr(tasks, "get_tasks", list_tasks)
 
 
 def _card_tools() -> dict[str, str]:
@@ -525,6 +562,13 @@ def test_full_project_list_is_bounded(monkeypatch):
     assert out["truncated"].startswith(f"{len(shortened)} of 40 projects")
     assert "board_project" in out["truncated"]
     assert _schema_errors("ProjectsWidget", out) == []
+
+
+def test_an_oversized_task_list_stays_under_the_limit():
+    """A list past the card's four rows comes back whole and well under 100,000 characters."""
+    result = asyncio.run(mcp.call_tool("tasks_list", {"list": "Backlog"}))
+    assert result.structuredContent["count"] == 40
+    assert len(result.content[0].text) * 2 <= 100_000
 
 
 def test_small_full_project_list_is_untouched():

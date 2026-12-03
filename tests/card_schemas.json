@@ -166,6 +166,19 @@
             "all_day"
           ]
         }
+      },
+      "days": {
+        "description": "Days the query covered; 1 draws today's strip, more groups by day. Absent: read from the events",
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -3283,6 +3296,60 @@
       "repo",
       "tasks_total",
       "tasks"
+    ]
+  },
+  "TaskWidget": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "tasks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "due": {
+              "description": "ISO date",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "list_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "status",
+            "list_name"
+          ]
+        }
+      },
+      "count": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      }
+    },
+    "required": [
+      "tasks",
+      "count"
     ]
   }
 }
