@@ -239,6 +239,7 @@ for _widget in (
     "NeedsYouWidget",
     "PullRequestWidget",
     "DispatchRunWidget",
+    "TaskWidget",
 ):
     _register_card(_widget)
 
@@ -524,13 +525,60 @@ async def _task_list_id(name: str | None) -> str:
     raise ToolError(f"No task list named {name!r}. Lists: {', '.join(i.title for i in lists)}")
 
 
-@mcp.tool(annotations=_READ)
+_TASK_ROWS_MAX = 100
+_TASK_NOTE_CHARS = 1000
+
+
+def _task_order(task: dict) -> tuple[bool, bool, str]:
+    """Open before completed, dated before undated, earliest date first."""
+    return (task["status"] == "completed", not task["due"], (task["due"] or "")[:10])
+
+
+def _bounded_tasks(rows: list[dict]) -> dict[str, Any]:
+    """The most urgent tasks that fit _FULL_LIST_CHARS. count stays the open total the card adds
+    "+N more" from, so dropped completed tasks are not counted. Pinned by
+    test_a_long_task_list_is_bounded and test_dropped_completed_tasks_are_not_counted_open."""
+    rows = sorted(rows, key=_task_order)
+    notes_cut = False
+    for row in rows:
+        notes = row["notes"]
+        if notes and len(notes) > _TASK_NOTE_CHARS:
+            row["notes"] = notes[: _TASK_NOTE_CHARS - 1] + "…"
+            notes_cut = True
+    shown = rows[:_TASK_ROWS_MAX]
+
+    def build() -> dict[str, Any]:
+        dropped = rows[len(shown) :]
+        out: dict[str, Any] = {
+            "count": len(shown) + sum(r["status"] != "completed" for r in dropped),
+            "tasks": shown,
+        }
+        notes = []
+        if dropped:
+            notes.append(
+                f"Showing {len(shown)} of {len(rows)} tasks, the rest left out to keep this "
+                "result small"
+            )
+        if notes_cut:
+            notes.append(f"notes cut to {_TASK_NOTE_CHARS} characters")
+        if notes:
+            out["truncated"] = "; ".join(notes) + "."
+        return out
+
+    out = build()
+    while shown and _result_chars(out) > _FULL_LIST_CHARS:
+        shown.pop()
+        out = build()
+    return out
+
+
+@mcp.tool(meta=_card("TaskWidget"), annotations=_READ)
 async def tasks_list(list: str | None = None, include_completed: bool = False) -> dict:
     """Google Tasks in one list, by title or id (default list when omitted). Open tasks only
     unless include_completed. An unknown list name returns the available list titles."""
     list_id = await _task_list_id(list)
     data = await _call(tasks.get_tasks(list_id, include_completed=include_completed))
-    return {"count": data["count"], "tasks": [t.model_dump() for t in data["tasks"]]}
+    return _bounded_tasks([t.model_dump() for t in data["tasks"]])
 
 
 @mcp.tool(annotations=_WRITE)
