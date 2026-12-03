@@ -533,6 +533,12 @@
       "kind": {
         "type": "string"
       },
+      "job_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "title": {
         "type": [
           "string",
@@ -558,6 +564,59 @@
         ]
       },
       "error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recent_steps": {
+        "description": "The last few tool calls, 'tool: first argument', oldest first",
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "open_url": {
+        "description": "The job's sheet in the console, ?open=job:<job_id>",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "elapsed_s": {
+        "description": "Seconds run so far; for needs_input, the length of the run that stopped to ask",
+        "anyOf": [
+          {
+            "type": "number",
+            "minimum": 0
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "tools": {
+        "description": "Tool calls the run made",
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "pause_reason": {
+        "description": "Why a paused job stopped: timed_out, tool_cap or shutdown (resume_job continues it), or rate_limit (it resumes on its own)",
         "type": [
           "string",
           "null"
@@ -599,6 +658,13 @@
             },
             "created_at": {
               "description": "ISO time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "open_url": {
+              "description": "The job's sheet in the console, ?open=job:<job_id>",
               "type": [
                 "string",
                 "null"
@@ -650,9 +716,29 @@
                       "type": "string",
                       "enum": [
                         "normal",
+                        "ok",
                         "attention",
                         "problem"
                       ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "value_num": {
+                  "description": "The value as a number; with max, the card draws a bar",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "max": {
+                  "description": "The bar's full scale; with value_num, the card draws a bar",
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
                     },
                     {
                       "type": "null"
@@ -695,6 +781,7 @@
                       "type": "string",
                       "enum": [
                         "normal",
+                        "ok",
                         "attention",
                         "problem"
                       ]
