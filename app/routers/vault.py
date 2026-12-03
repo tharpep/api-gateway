@@ -3,7 +3,7 @@
 import base64
 import binascii
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Response
@@ -54,6 +54,22 @@ class MarkBody(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     pinned: StrictBool | None = None
     list: StrictBool | None = None
+
+
+NotePath = Annotated[str, Field(min_length=1, max_length=300)]
+NoteVersion = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class MergeBody(BaseModel):
+    paths: list[NotePath] = Field(min_length=2, max_length=200)
+    versions: list[NoteVersion] = Field(min_length=2, max_length=200)
+    title: str = Field(min_length=1, max_length=120)
+    keep_originals: StrictBool = False
+
+
+class UnmergeBody(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
+    version: str = Field(min_length=1, max_length=64)
 
 
 def _detail(response: httpx.Response, field: str) -> str:
@@ -111,6 +127,7 @@ async def notes(
     offset: int = Query(default=0, ge=0),
     topic: str = Query(default="", max_length=40),
     pinned: bool = Query(default=False),
+    full: bool = Query(default=False),
 ):
     """List notes, filtered by folder, text, topic and pin."""
     body: dict[str, Any] = {"folders": folder, "query": q, "limit": limit, "offset": offset}
@@ -118,6 +135,8 @@ async def notes(
         body["topic"] = topic
     if pinned:
         body["pinned"] = True
+    if full:
+        body["full"] = True
     return await _call("notes", settings.vault_api_key, body)
 
 
@@ -149,6 +168,18 @@ async def mark(body: MarkBody):
         settings.vault_capture_key,
         body.model_dump(exclude_none=True),
     )
+
+
+@router.post("/merge")
+async def merge(body: MergeBody):
+    """Merge notes into one, archiving the originals unless kept (the console's route)."""
+    return await _call("merge", settings.vault_capture_key, body.model_dump())
+
+
+@router.post("/unmerge")
+async def unmerge(body: UnmergeBody):
+    """Undo a merge while the merged note is unchanged (the console's route)."""
+    return await _call("unmerge", settings.vault_capture_key, body.model_dump())
 
 
 @router.get("/note")
