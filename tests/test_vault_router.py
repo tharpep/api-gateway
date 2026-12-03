@@ -627,3 +627,71 @@ def test_notes_and_note_pass_images_through(http):
     assert http.get("/vault/notes").json()["notes"][0]["images"] == [IMAGE]
     http.use(ok({"path": "inbox/a.md", "images": [IMAGE]}))
     assert http.get("/vault/note", params={"path": "inbox/a.md"}).json()["images"] == [IMAGE]
+
+
+MERGE = {"paths": ["inbox/a.md", "notes/b/c.md"], "versions": ["v1", "v2"], "title": "Both"}
+UNMERGE = {"path": "notes/b/both.md", "version": "v3"}
+MERGE_ROUTES = [
+    ("/vault/merge", MERGE, "merge", {**MERGE, "keep_originals": False}),
+    ("/vault/unmerge", UNMERGE, "unmerge", UNMERGE),
+]
+
+
+@pytest.mark.parametrize(("path", "body", "verb", "sent"), MERGE_ROUTES)
+def test_merge_and_unmerge_post_their_verb_with_capture_key(http, path, body, verb, sent):
+    """Merge and unmerge pass their body through with only the capture key."""
+    fake = http.use(ok({"path": "notes/b/both.md"}))
+    r = http.post(path, json=body)
+    assert r.status_code == 200
+    assert r.json() == {"path": "notes/b/both.md"}
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/{verb}"
+    assert kwargs["json"] == sent
+    assert kwargs["headers"] == {"X-Vault-Key": "capture-key"}
+
+
+@pytest.mark.parametrize(("path", "body", "verb", "sent"), MERGE_ROUTES)
+def test_merge_routes_need_the_capture_key(http, monkeypatch, path, body, verb, sent):
+    """Without the capture key the merge routes are a 503 and never reach the service."""
+    fake = http.use(ok({}))
+    monkeypatch.setattr(settings, "vault_capture_key", "")
+    assert http.post(path, json=body).status_code == 503
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(("path", "body", "verb", "sent"), MERGE_ROUTES)
+def test_merge_routes_carry_the_conflict_text(http, path, body, verb, sent):
+    """A 409 from the service stays a 409 with its text, for the console's reload."""
+    http.use(httpx.Response(409, json={"conflict": "inbox/a.md changed since it was opened"}))
+    r = http.post(path, json=body)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "inbox/a.md changed since it was opened"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**MERGE, "paths": ["inbox/a.md"]},
+        {**MERGE, "title": ""},
+        {**MERGE, "title": "t" * 121},
+        {**MERGE, "keep_originals": "true"},
+        {**MERGE, "paths": [f"inbox/{n}.md" for n in range(201)]},
+        {**MERGE, "paths": ["inbox/a.md", "p" * 301]},
+        {**MERGE, "versions": ["v1", "v" * 65]},
+        {**MERGE, "paths": ["inbox/a.md", ""]},
+    ],
+)
+def test_merge_refuses_invalid_body(http, body):
+    """One note, a bad title, a string switch, over 200 notes or a long path or version is a 422."""
+    fake = http.use(ok({}))
+    assert http.post("/vault/merge", json=body).status_code == 422
+    assert fake.calls == []
+
+
+def test_notes_sends_full_only_with_the_query(http):
+    """full=true asks the service for every body; without it the body has no full key."""
+    fake = http.use(ok({"notes": [], "total": 0}))
+    assert http.get("/vault/notes").status_code == 200
+    assert "full" not in fake.calls[0][1]["json"]
+    assert http.get("/vault/notes", params={"full": "true"}).status_code == 200
+    assert fake.calls[1][1]["json"]["full"] is True
