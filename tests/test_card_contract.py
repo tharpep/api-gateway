@@ -419,7 +419,15 @@ SAMPLES = {
             "stats": [{"label": "PRs", "value": "4"}] * 4,
             "rows": [{"label": "Same label", "value": "x", "tone": "attention"}] * 6,
             "note": "A note",
-        }
+        },
+        {
+            "title": "Disk",
+            "stats": [
+                {"label": "Used", "value": "42 GB", "value_num": 42, "max": 100},
+                {"label": "Backups", "value": "fresh", "tone": "ok"},
+            ],
+            "rows": [{"label": "CI", "value": "green", "tone": "ok"}],
+        },
     ],
     "delegate_code_task": [{"repo": "owner/repo", "instruction": "Fix it"}],
     "job_status": [
@@ -525,10 +533,12 @@ def test_small_full_project_list_is_untouched():
     assert out == SAZED["/board/projects"]
 
 
-@pytest.mark.parametrize("tool", list(SAMPLES))
-def test_card_text_is_compact_json_of_the_structured_result(tool):
+@pytest.mark.parametrize(
+    ("tool", "args"), [(tool, args) for tool, calls in SAMPLES.items() for args in calls]
+)
+def test_card_text_is_compact_json_of_the_structured_result(tool, args):
     """The text copy carries the same fields as structuredContent, without indentation."""
-    result = asyncio.run(mcp.call_tool(tool, SAMPLES[tool][0]))
+    result = asyncio.run(mcp.call_tool(tool, args))
     text = result.content[0].text
     assert json.loads(text) == result.structuredContent
     assert text == json.dumps(result.structuredContent, separators=(",", ":"), ensure_ascii=False)
@@ -540,6 +550,32 @@ def test_show_card_refuses_more_than_the_card_draws(field, limit):
     entry = {"label": "x", "value": "1"}
     with pytest.raises(ToolError, match=field):
         asyncio.run(mcp.call_tool("show_card", {"title": "t", field: [entry] * (limit + 1)}))
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("max", 0),
+        ("max", -5),
+        ("max", float("inf")),
+        ("max", float("nan")),
+        ("value_num", float("nan")),
+        ("value_num", float("inf")),
+        ("value_num", "Infinity"),
+    ],
+)
+def test_show_card_refuses_a_meter_the_card_cannot_draw(field, bad):
+    """max must be a finite number above 0 and value_num finite; NaN and infinity are not JSON."""
+    stat = {"label": "x", "value": "1", "value_num": 1, "max": 10, field: bad}
+    with pytest.raises(ToolError, match=field):
+        asyncio.run(mcp.call_tool("show_card", {"title": "t", "stats": [stat]}))
+
+
+def test_show_card_returns_the_meter_numbers():
+    """value_num and max come back on the stat, so the card can draw the bar."""
+    out = asyncio.run(mcp.call_tool("show_card", SAMPLES["show_card"][1])).structuredContent
+    assert out["stats"][0]["value_num"] == 42
+    assert out["stats"][0]["max"] == 100
 
 
 def _command(monkeypatch, payload: dict) -> list[tuple[str, str]]:
