@@ -6,7 +6,7 @@ test regenerates from the Zod widget catalog. Copy it here whenever it changes.
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -564,11 +564,78 @@ def test_full_project_list_is_bounded(monkeypatch):
     assert _schema_errors("ProjectsWidget", out) == []
 
 
-def test_an_oversized_task_list_stays_under_the_limit():
-    """A list past the card's four rows comes back whole and well under 100,000 characters."""
-    result = asyncio.run(mcp.call_tool("tasks_list", {"list": "Backlog"}))
-    assert result.structuredContent["count"] == 40
+def _stub_tasks(monkeypatch, rows: list[tasks.Task]) -> None:
+    async def get_tasks(list_id, include_completed=False):
+        shown = [t for t in rows if include_completed or t.status != "completed"]
+        return {"tasks": shown, "count": len(shown)}
+
+    monkeypatch.setattr(tasks, "get_tasks", get_tasks)
+
+
+def _heavy_tasks(n: int, completed: int = 0) -> list[tasks.Task]:
+    """n tasks with Google's longest notes, some 1,024-character titles, and dates spread from
+    January; the last `completed` of them are done."""
+    return [
+        tasks.Task(
+            id=f"t{i}",
+            title=f"T{i} " + "x" * 1000 if i % 3 == 0 else f"Task {i}",
+            status="completed" if i >= n - completed else "needsAction",
+            list_name="Errands",
+            due=None
+            if i % 7 == 0
+            else f"{date(2026, 1, 1) + timedelta(days=i * 37 % 300)}T00:00:00.000Z",
+            notes="n" * 8000,
+        )
+        for i in range(n)
+    ]
+
+
+def test_a_long_task_list_is_bounded(monkeypatch):
+    """500 tasks with 8,000-character notes come back under 100,000 characters across both
+    copies: most overdue first, notes cut, count the true total, a note saying what was left out,
+    and still valid for TaskWidget."""
+    rows = _heavy_tasks(500)
+    _stub_tasks(monkeypatch, rows)
+    result = asyncio.run(mcp.call_tool("tasks_list", {}))
+    out = result.structuredContent
+    assert mcp_server._result_chars(out) <= 100_000
     assert len(result.content[0].text) * 2 <= 100_000
+    assert out["count"] == 500
+    assert out["tasks"][0]["id"] == min((t for t in rows if t.due), key=lambda t: t.due[:10]).id
+    dues = [t["due"][:10] for t in out["tasks"] if t["due"]]
+    assert dues == sorted(dues)
+    assert all(len(t["notes"]) <= 1000 for t in out["tasks"])
+    assert out["tasks"][0]["notes"].endswith("…")
+    assert out["truncated"].startswith(f"Showing {len(out['tasks'])} of 500 tasks")
+    assert _schema_errors("TaskWidget", out) == []
+
+
+@pytest.mark.parametrize("n_open", [10, 200])
+def test_dropped_completed_tasks_are_not_counted_open(monkeypatch, n_open):
+    """The card adds every task not shown to its "+N more" as open, so count is what is shown
+    plus the open tasks left out, never the completed ones."""
+    _stub_tasks(monkeypatch, _heavy_tasks(500, completed=500 - n_open))
+    out = asyncio.run(mcp.call_tool("tasks_list", {"include_completed": True})).structuredContent
+    shown_open = sum(t["status"] != "completed" for t in out["tasks"])
+    assert len(out["tasks"]) < 500
+    assert out["count"] == len(out["tasks"]) + n_open - shown_open
+    assert "of 500 tasks" in out["truncated"]
+    assert _schema_errors("TaskWidget", out) == []
+
+
+def test_a_short_task_list_is_whole_and_ordered():
+    """Under the bound nothing is cut, completed tasks go last, and there is no note."""
+    out = asyncio.run(mcp.call_tool("tasks_list", {"include_completed": True})).structuredContent
+    assert [t["id"] for t in out["tasks"]] == ["t1", "t2", "t3", "t4"]
+    assert out["count"] == 4
+    assert "truncated" not in out
+
+
+def test_every_card_resource_is_registered():
+    """A card tool's ui:// page must be a registered resource, or hosts get a dead link."""
+    uris = {t.meta["ui"]["resourceUri"] for t in asyncio.run(mcp.list_tools()) if t.meta}
+    registered = {str(r.uri) for r in asyncio.run(mcp.list_resources())}
+    assert uris and uris <= registered
 
 
 def test_small_full_project_list_is_untouched():
