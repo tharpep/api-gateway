@@ -48,7 +48,7 @@ When `API_KEY` is set, all routes except `/health` and `/docs` require a valid k
 - **Header:** `X-API-Key: <your-key>`
 - **Header:** `Authorization: Bearer <your-key>`
 
-If `API_KEY` is empty, no authentication is required (local dev).
+If `API_KEY` is empty, no authentication is required (local dev). The MCP mount at `/mcp/` is the exception: it answers 503 until a key is set, and it serves only the Host headers listed in `MCP_ALLOWED_HOSTS` plus loopback addresses with a port.
 
 ## Deployment
 

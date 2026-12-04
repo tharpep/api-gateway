@@ -1,10 +1,4 @@
-"""MCP endpoint (streamable HTTP) for Claude Code, Claude Desktop and agy.
-
-Mounted at /mcp/ by app.main. Tools call the same router functions the REST API uses, so the
-MCP surface can never drift from it or bypass its limits (e.g. Proxmox ACLs on restarts).
-Reached over the tailnet at https://sazed.tail77c590.ts.net/gw/mcp/, where Caddy injects the
-gateway key; direct LAN callers must send the key themselves.
-"""
+"""MCP endpoint (streamable HTTP) for Claude Code and agy, mounted at /mcp/ by app.main."""
 
 import asyncio
 import functools
@@ -34,6 +28,16 @@ from app.http_client import get_client
 from app.routers import calendar, finance, homelab, journal, kb, notify, services, tasks
 from app.routers.multi_search import models as search_models
 from app.routers.multi_search import router as search_router
+
+_LOCAL_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
+
+
+def transport_security(allowed_hosts: list[str]) -> TransportSecuritySettings:
+    """Serves a loopback Host on any port and the given hosts; refuses every named Origin."""
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True, allowed_hosts=[*_LOCAL_HOSTS, *allowed_hosts]
+    )
+
 
 mcp = FastMCP(
     "sazed-gateway",
@@ -70,10 +74,8 @@ mcp = FastMCP(
     stateless_http=True,
     json_response=True,
     streamable_http_path="/",
-    # The SDK's default DNS-rebinding check only accepts localhost Host headers, which would
-    # reject traffic arriving via Caddy/Tailscale. Auth is the API key, and Caddy blocks
-    # cross-site browser requests, so the check adds nothing here.
-    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    # pinned by test_the_gateways_own_server_checks_host_and_origin
+    transport_security=transport_security(settings.mcp_allowed_hosts),
 )
 
 
@@ -2220,8 +2222,7 @@ async def vault_file_note(path: str, destination: str) -> str:
 
 
 class _RequireApiKey:
-    """ASGI guard: FastAPI route dependencies don't apply to mounted apps, so check the key
-    here with the same verify_api_key the REST routers use."""
+    """Checks the gateway key on the mounted app, which FastAPI route dependencies don't reach."""
 
     def __init__(self, app):
         self.app = app
@@ -2229,6 +2230,8 @@ class _RequireApiKey:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             try:
+                if not settings.api_key:
+                    raise HTTPException(503, "MCP is off until API_KEY is set")
                 verify_api_key(Request(scope))
             except HTTPException as e:
                 await JSONResponse({"detail": e.detail}, status_code=e.status_code)(

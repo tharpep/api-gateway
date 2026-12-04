@@ -1,5 +1,7 @@
 """Shared dependencies for FastAPI routes."""
 
+import hmac
+
 from fastapi import HTTPException, Request
 
 from app.config import settings
@@ -19,5 +21,5 @@ def verify_api_key(request: Request) -> None:
         if auth.lower().startswith("bearer "):
             key = auth[7:].strip()
 
-    if not key or key != settings.api_key:
+    if not key or not hmac.compare_digest(key.encode(), settings.api_key.encode()):
         raise HTTPException(401, "Invalid or missing API key")
