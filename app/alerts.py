@@ -7,8 +7,8 @@ No LLM involved: these fire on facts the poller already has.
   alert, not ten. Muted services and services in a maintenance window are skipped.
 - Disk: a Proxmox storage pool reaches alert_pool_percent, or a running container's root disk
   reaches alert_disk_percent. Pools go first because a full thin pool fails writes in every
-  container on it. Each re-arms once usage drops 5 points below, so a disk sitting at 86%
-  alerts once.
+  container on it. Each re-arms once usage drops 5 points below. A pool still over its line
+  alerts again every alert_pool_repeat_hours; a container disk sitting at 86% alerts once.
 - Deploys: a "Deploy to Homelab" workflow run fails for any active registry repo.
 
 The whole homelab being down can't be reported from inside it; that needs an outside dead-man's
@@ -20,6 +20,7 @@ once, and deploy failures are only reported for runs that finish after the proce
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -41,8 +42,18 @@ _DEPLOY_WORKFLOW = "Deploy to Homelab"
 _FAILED_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 _DISK_REARM_POINTS = 5
 
+
+@dataclass(frozen=True)
+class _DiskUsage:
+    label: str
+    used_fraction: float
+    threshold_percent: int
+    free_bytes: int
+    repeat_after: timedelta | None
+
+
 _started_at = datetime.now(UTC)
-_disk_firing: set[str] = set()
+_disk_alerted_at: dict[str, datetime] = {}
 _deploys_alerted: set[int] = set()
 _last_deploy_check: datetime | None = None
 
@@ -103,42 +114,51 @@ def _one_service(services: list[ServiceDef]) -> dict[str, str]:
 async def disks(containers: list[dict] | None) -> None:
     """Check storage pools (alert_pool_percent) and running containers' root disks
     (alert_disk_percent) against their thresholds."""
-    # key -> (label, fraction used, threshold percent, free bytes)
-    usage: dict[str, tuple[str, float, int, int]] = {}
+    usage: dict[str, _DiskUsage] = {}
     try:
         storages = await homelab._pve("GET", homelab._node("/storage"), settings.proxmox_read_token)
     except HTTPException:
         storages = None
     for s in storages or []:
         if s.get("active") and s.get("total"):
-            free = s.get("avail", s["total"] - s["used"])
-            usage[f"storage:{s['storage']}"] = (
-                f"Storage {s['storage']}",
-                s["used"] / s["total"],
-                settings.alert_pool_percent,
-                free,
+            usage[f"storage:{s['storage']}"] = _DiskUsage(
+                label=f"Storage {s['storage']}",
+                used_fraction=s["used"] / s["total"],
+                threshold_percent=settings.alert_pool_percent,
+                free_bytes=s.get("avail", s["total"] - s["used"]),
+                repeat_after=timedelta(hours=settings.alert_pool_repeat_hours),
             )
     for c in containers or []:
         if c.get("status") == "running" and c.get("disk_total_bytes"):
             used = c.get("disk_used_bytes") or 0
-            usage[f"ct:{c['vmid']}"] = (
-                f"CT {c['vmid']} {c.get('name') or ''} disk".strip(),
-                used / c["disk_total_bytes"],
-                settings.alert_disk_percent,
-                c["disk_total_bytes"] - used,
+            usage[f"ct:{c['vmid']}"] = _DiskUsage(
+                label=f"CT {c['vmid']} {c.get('name') or ''} disk".strip(),
+                used_fraction=used / c["disk_total_bytes"],
+                threshold_percent=settings.alert_disk_percent,
+                free_bytes=c["disk_total_bytes"] - used,
+                repeat_after=None,
             )
 
-    newly = []
-    for key, (label, pct, threshold, free) in usage.items():
-        if pct >= threshold / 100 and key not in _disk_firing:
-            _disk_firing.add(key)
-            newly.append(f"{label}: {pct:.0%} used, {free / 1024**3:.1f} GB free")
-        elif pct < (threshold - _DISK_REARM_POINTS) / 100:
-            _disk_firing.discard(key)
-    if newly:
+    now = datetime.now(UTC)
+    due = []
+    for key, disk in usage.items():
+        if disk.used_fraction >= disk.threshold_percent / 100:
+            alerted_at = _disk_alerted_at.get(key)
+            repeat_due = (
+                alerted_at is not None
+                and disk.repeat_after is not None
+                and now - alerted_at >= disk.repeat_after
+            )
+            if alerted_at is None or repeat_due:
+                _disk_alerted_at[key] = now
+                free_gb = disk.free_bytes / 1024**3
+                due.append(f"{disk.label}: {disk.used_fraction:.0%} used, {free_gb:.1f} GB free")
+        elif disk.used_fraction < (disk.threshold_percent - _DISK_REARM_POINTS) / 100:
+            _disk_alerted_at.pop(key, None)
+    if due:
         title = "Disk space low"
-        activity.record("disk", title, "error", {"lines": newly})
-        await _push(Kind.STORAGE_WARNING, title, "\n".join(newly))
+        activity.record("disk", title, "error", {"lines": due})
+        await _push(Kind.STORAGE_WARNING, title, "\n".join(due))
 
 
 async def deploys() -> None:
