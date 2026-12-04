@@ -1,5 +1,6 @@
 """Application configuration via pydantic-settings."""
 
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -94,6 +95,7 @@ class Settings(BaseSettings):
     alert_disk_percent: int = 85  # alert at or above; re-arms below this minus 5
     # Storage pools alert earlier: a full thin pool fails writes in every container at once.
     alert_pool_percent: int = 80
+    alert_pool_repeat_hours: PositiveInt = 24
     alert_deploy_poll_seconds: int = 300
     console_url: str = "https://sazed.tail77c590.ts.net"
     # The console's card build, over the LAN: CT 104 isn't on the tailnet.
