@@ -575,6 +575,24 @@ def test_a_missing_attachment_is_an_uncached_404(http):
     assert r.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.parametrize("w", [180, 1080])
+def test_a_card_width_is_passed_through(http, w):
+    """w reaches the service as width."""
+    fake = http.use(ok({"type": "image/webp", "data": base64.b64encode(b"RIFFimg").decode()}))
+    r = http.get("/vault/attachment", params={"path": IMAGE, "w": w})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/webp"
+    assert fake.calls[0][1]["json"] == {"path": IMAGE, "width": w}
+
+
+@pytest.mark.parametrize("w", ["0", "160", "640", "2048", "abc"])
+def test_any_other_width_is_a_422_that_never_reaches_the_service(http, w):
+    """Only the two card widths are offered."""
+    fake = http.use(ok({}))
+    assert http.get("/vault/attachment", params={"path": IMAGE, "w": w}).status_code == 422
+    assert fake.calls == []
+
+
 def test_another_attachment_refusal_stays_403(http):
     """A refusal that is not a missing image keeps its 403."""
     http.use(httpx.Response(403, json={"refused": "not an attachment path"}))
