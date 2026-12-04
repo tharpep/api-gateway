@@ -16,6 +16,8 @@ router = APIRouter()
 
 _TIMEOUT = 20.0
 ATTACHMENT_PATH = r"^attachments/\d{4}-\d{2}/[A-Za-z0-9-]{8,64}-(10|[1-9])\.(webp|jpg|png)$"
+# The notes service's THUMB_WIDTHS: the cover and the small thumbnail on a note card.
+CARD_WIDTHS = (180, 1080)
 
 
 class CaptureBody(BaseModel):
@@ -211,10 +213,19 @@ async def attach(body: AttachBody):
 
 
 @router.get("/attachment")
-async def attachment(path: str = Query(pattern=ATTACHMENT_PATH)):
-    """Return one stored image's bytes."""
+async def attachment(
+    path: str = Query(pattern=ATTACHMENT_PATH),
+    w: int | None = None,
+):
+    """Return one stored image's bytes, or a card-width WebP copy when w is set."""
+    if w is not None and w not in CARD_WIDTHS:
+        raise HTTPException(422, f"w must be one of {CARD_WIDTHS}")
+    args: dict[str, Any] = {"path": path}
+    # Sent only when set, so an older notes service still answers full-size reads.
+    if w is not None:
+        args["width"] = w
     try:
-        found = await _call("attachment", settings.vault_api_key, {"path": path})
+        found = await _call("attachment", settings.vault_api_key, args)
     except HTTPException as exc:
         if exc.status_code == 403 and str(exc.detail).startswith("no image at"):
             return Response(status_code=404, headers={"Cache-Control": "no-store"})
