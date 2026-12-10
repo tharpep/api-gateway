@@ -790,20 +790,37 @@ _FINAL = {"succeeded", "failed", "cancelled", "timed_out"}
 _SETTLED = _FINAL | {"needs_input", "paused"}
 
 
+_RECONNECT_WINDOW_S = 15.0
+_RECONNECT_FIRST_DELAY_S = 0.5
+_RECONNECT_MAX_DELAY_S = 4.0
+_clock = time.monotonic
+_sleep = asyncio.sleep
+
+
 async def _sazed(method: str, path: str, body: dict | None = None) -> Any:
     if not settings.sazed_url:
         raise ToolError("Sazed isn't configured on the gateway (SAZED_URL)")
-    try:
-        resp = await get_client().request(
-            method,
-            f"{settings.sazed_url.rstrip('/')}{path}",
-            json=body,
-            # pinned by test_every_sazed_call_asks_for_shape_2
-            headers={"X-API-Key": settings.sazed_api_key, "X-Sazed-Shape": "2"},
-            timeout=40.0,
-        )
-    except httpx.HTTPError as e:
-        raise ToolError(f"Sazed unreachable: {e}") from e
+    deadline = _clock() + _RECONNECT_WINDOW_S
+    delay = _RECONNECT_FIRST_DELAY_S
+    while True:
+        try:
+            resp = await get_client().request(
+                method,
+                f"{settings.sazed_url.rstrip('/')}{path}",
+                json=body,
+                # pinned by test_every_sazed_call_asks_for_shape_2
+                headers={"X-API-Key": settings.sazed_api_key, "X-Sazed-Shape": "2"},
+                timeout=40.0,
+            )
+            break
+        except httpx.ConnectError as e:
+            remaining = deadline - _clock()
+            if remaining <= 0:
+                raise ToolError(f"Sazed unreachable: {e}") from e
+            await _sleep(min(delay, remaining))
+            delay = min(delay * 2, _RECONNECT_MAX_DELAY_S)
+        except httpx.HTTPError as e:
+            raise ToolError(f"Sazed unreachable: {e}") from e
     if resp.status_code >= 400:
         try:
             payload = resp.json()
