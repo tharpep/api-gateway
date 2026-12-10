@@ -3,7 +3,7 @@ from app.main import app
 
 def test_vault_routes_are_mounted():
     """All vault paths are registered on the app built from an empty configuration."""
-    paths = {route.path for route in app.routes}
+    paths = set(app.openapi()["paths"])
     assert "/vault/capture" in paths
     assert "/vault/notes" in paths
     assert "/vault/note" in paths
