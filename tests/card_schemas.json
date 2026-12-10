@@ -1500,6 +1500,31 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "tier": {
+                              "description": "active when any of its projects is active, parked when none is, null with no project",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "ready": {
+                              "description": "Ready to pick up from Next; absent counts as ready",
+                              "type": "boolean"
+                            },
+                            "moved_at": {
+                              "description": "When the card last moved",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "also_affects": {
+                              "description": "Slugs of the other projects the card touches",
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
                             }
                           },
                           "required": [
@@ -1582,6 +1607,48 @@
                       "updated_at",
                       "tasks_total",
                       "states"
+                    ]
+                  }
+                },
+                "tier": {
+                  "description": "parked after 21 quiet days; null unless the project is active; absent counts as active",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "last_activity_at": {
+                  "description": "The newest card move, plan save or creation",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "affected_by": {
+                  "description": "Cards homed in other projects that list this one under also_affects",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "stage": {
+                        "type": "string"
+                      },
+                      "home": {
+                        "type": "string",
+                        "description": "Slug of the card's home project"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "stage",
+                      "home"
                     ]
                   }
                 }
@@ -2430,6 +2497,31 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "tier": {
+                        "description": "active when any of its projects is active, parked when none is, null with no project",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "ready": {
+                        "description": "Ready to pick up from Next; absent counts as ready",
+                        "type": "boolean"
+                      },
+                      "moved_at": {
+                        "description": "When the card last moved",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "also_affects": {
+                        "description": "Slugs of the other projects the card touches",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
                       }
                     },
                     "required": [
@@ -2512,6 +2604,48 @@
                 "updated_at",
                 "tasks_total",
                 "states"
+              ]
+            }
+          },
+          "tier": {
+            "description": "parked after 21 quiet days; null unless the project is active; absent counts as active",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_activity_at": {
+            "description": "The newest card move, plan save or creation",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "affected_by": {
+            "description": "Cards homed in other projects that list this one under also_affects",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "stage": {
+                  "type": "string"
+                },
+                "home": {
+                  "type": "string",
+                  "description": "Slug of the card's home project"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "stage",
+                "home"
               ]
             }
           }
