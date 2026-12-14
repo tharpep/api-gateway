@@ -18,7 +18,7 @@ tzdata = "^2025.3"
 pypdf = ">=5,<8"
 asyncpg = ">=0.30,<0.33"
 sentry-sdk = {extras = ["fastapi"], version = "^2.65.0"}
-mcp = "^1.20"
+mcp = ">=1.20,<3.0"
 pyjwt = {version = ">=2.10.1", extras = ["crypto"]}  # GitHub App JWTs (app/routers/github_app.py)
 pyyaml = "^6.0"
 
