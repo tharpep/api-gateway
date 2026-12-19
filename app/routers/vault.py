@@ -79,17 +79,12 @@ class UnmergeBody(BaseModel):
     version: str = Field(min_length=1, max_length=64)
 
 
-def _detail(response: httpx.Response, *fields: str) -> str:
+def _detail(response: httpx.Response, field: str) -> str:
     try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if isinstance(body, dict):
-        for field in fields:
-            if field in body:
-                text = body[field]
-                return text if isinstance(text, str) else json.dumps(text)
-    return f"vault service answered {response.status_code}"
+        text = response.json()[field]
+    except (ValueError, KeyError, TypeError):
+        return f"vault service answered {response.status_code}"
+    return text if isinstance(text, str) else json.dumps(text)
 
 
 async def _call(verb: str, key: str, body: dict[str, Any]) -> Any:
@@ -111,7 +106,7 @@ async def _call(verb: str, key: str, body: dict[str, Any]) -> Any:
     if r.status_code == 403:
         raise HTTPException(403, _detail(r, "refused"))
     if r.status_code == 409:
-        raise HTTPException(409, _detail(r, "conflict", "error"))
+        raise HTTPException(409, _detail(r, "conflict"))
     if r.status_code == 400:
         raise HTTPException(400, _detail(r, "error"))
     if r.status_code != 200:

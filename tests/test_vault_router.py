@@ -776,7 +776,7 @@ def test_unfile_without_the_vault_url_is_503(http, sazed_key, monkeypatch):
     ("status", "body"),
     [
         (409, {"conflict": "notes/cooking/a.md changed since it was filed"}),
-        (409, {"error": "inbox/a.md is taken now"}),
+        (409, {"conflict": "inbox/a.md is taken now"}),
         (403, {"refused": "no note at notes/cooking/a.md"}),
     ],
 )
