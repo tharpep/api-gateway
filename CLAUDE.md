@@ -102,7 +102,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - The `subscriptions` and `budget` tables stay in the database untouched. No route reads or writes them.
   - Real accounts are entered through the API after deploy. They are never committed, because the repo is public.
 
-- `vault.py` — capture, list, read, rewrite and discard notes, and store and read their images, through the vault service on CT 109 (`VAULT_URL`; reads use `VAULT_API_KEY`).
+- `vault.py` — capture, list, read, rewrite and discard notes, and store and read their images, through the vault service on CT 109 (`VAULT_URL`; reads use `VAULT_API_KEY`; Sazed's filing and unfiling use `VAULT_SAZED_KEY`).
   - `POST /vault/capture` — writes a note into the vault's `inbox/`; needs `VAULT_CAPTURE_KEY`, a separate key from `VAULT_API_KEY`. An optional `capture_id` (8-64 of `A-Za-z0-9-`, sent to the service only when set) makes a retry safe: a repeated id returns the first note instead of writing another.
   - `GET /vault/notes` — list notes, each with its `images` paths and `image_text` (the text Sazed read in them, or null); filters `folder` (`inbox` | `notes` | `claude`, repeatable), `q`, `limit`, `offset`, `topic` (at most 40 characters; sent to the service only when not empty, so an older notes service still answers), `pinned` (default false; sent as true only when set, for the same reason), `full` (default false; when set, each note also carries its `version` and whole `body`).
   - `GET /vault/note?path=` — read one note with its version, `images` paths and `image_text` (`VAULT_API_KEY`).
@@ -111,7 +111,8 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `PUT /vault/note` — body `{path, content, version}`; replaces the note if `version` still matches, else 409 with the service's `conflict` text; needs `VAULT_CAPTURE_KEY`.
   - `DELETE /vault/note?path=` — discard a note; needs `VAULT_CAPTURE_KEY`.
   - `GET /vault/topics` — list the topics notes are filed under (`VAULT_API_KEY`).
-  - `POST /vault/file` — body `{path, topic, reason, kind, filer, image_text}`; files a note under a topic through the `file_under` verb. `image_text` (at most 4,000 characters) is the text Sazed read in the note's images; it is sent to the service only when not empty. Sazed calls it, so it uses `VAULT_API_KEY`.
+  - `POST /vault/file` — body `{path, topic, reason, kind, filer, image_text}`; files a note under a topic through the `file_under` verb. `image_text` (at most 4,000 characters) is the text Sazed read in the note's images; it is sent to the service only when not empty. Sazed calls it, so it sends `VAULT_SAZED_KEY` when that is set and `VAULT_API_KEY` otherwise.
+  - `POST /vault/unfile` — body `{path, version}`; undoes a filing through the `unfile` verb, back to the inbox. Sazed's route: it needs `VAULT_SAZED_KEY` and answers 503 without it, never falling back to `VAULT_API_KEY`. A vault 409 or 403 passes through with its reason.
   - `POST /vault/move` — body `{path, topic}`; moves a note to a topic through the `move_to` verb. The console calls it for the human, so it needs `VAULT_CAPTURE_KEY`.
   - `POST /vault/merge` — body `{paths, versions, title, keep_originals}` (2 to 200 paths); merges the notes through the `merge` verb and answers with the merged note's `path` and `version`. A changed note is a 409, a merge that would lose text a 400. Needs `VAULT_CAPTURE_KEY`.
   - `POST /vault/unmerge` — body `{path, version}`; undoes the latest merge through the `unmerge` verb. Needs `VAULT_CAPTURE_KEY`.
