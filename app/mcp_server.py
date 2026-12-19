@@ -58,7 +58,8 @@ mcp = FastMCP(
         "Board rules: before work, find its project and step with board_projects and "
         "board_project. Read a plan with plan_read before changing its scope and pass its "
         "version to plan_save; a plan_save that replaces more than half a plan needs a reason "
-        'starting with "rewrite:". File real work as a card under a step with board_file_card; '
+        'starting with "rewrite:". Read a plan\'s map with plan_map and change it by id with '
+        "plan_map_patch. File real work as a card under a step with board_file_card; "
         "keep loose ideas out of steps. Close a card only once its work has shipped, park ideas "
         "for later, and dismiss duplicates with the original named. Write a project's "
         "latest_update as two factual sentences at most. Pausing, finishing or dropping a "
@@ -1935,6 +1936,39 @@ async def plan_save(
             "reason": reason,
             "expected_version": expected_version,
             "author": f"agent:{agent}",
+        },
+    )
+
+
+@mcp.tool(annotations=_READ)
+async def plan_map(slug: str, version: int | None = None) -> dict[str, Any]:
+    """A plan's map at a version (default the newest): lanes of stops and the edges between
+    them. A stop linked to cards or sections carries a status resolved from the board, so a
+    merged PR turns it done with no edit. Read it before plan_map_patch."""
+    suffix = f"?version={version}" if version else ""
+    return await _sazed("GET", f"/board/plans/{ids.slug(slug)}/map{suffix}")
+
+
+@mcp.tool(annotations=_WRITE)
+async def plan_map_patch(
+    slug: str,
+    ops: list[dict[str, Any]],
+    reason: str,
+    expected_version: int,
+    agent: str = "claude",
+) -> dict[str, Any]:
+    """Change a plan's map by id: a list of ops applied in order, all or nothing, with a
+    one-line reason and the version you read. Ops: put_map, put_lane, put_stop, put_edge,
+    remove. A put merges into the item with that id or adds it. A patch that removes more than
+    half the stops needs a reason starting with "rewrite:"."""
+    return await _sazed(
+        "POST",
+        f"/board/plans/{ids.slug(slug)}/map",
+        {
+            "ops": ops,
+            "author": _actor(agent),
+            "reason": reason,
+            "expected_version": expected_version,
         },
     )
 
