@@ -117,7 +117,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `POST /vault/merge` — body `{paths, versions, title, keep_originals}` (2 to 200 paths); merges the notes through the `merge` verb and answers with the merged note's `path` and `version`. A changed note is a 409, a merge that would lose text a 400. Needs `VAULT_CAPTURE_KEY`.
   - `POST /vault/unmerge` — body `{path, version}`; undoes the latest merge through the `unmerge` verb. Needs `VAULT_CAPTURE_KEY`.
   - `POST /vault/mark` — body `{path, pinned, list}`; sets the marks given through the `mark` verb. Each mark is a strict bool or absent, and an absent mark is not sent. The console calls it for the human, so it needs `VAULT_CAPTURE_KEY`.
-  - Capture, rewrite, discard, file, move, mark and the image routes are REST-only: no MCP tool wraps them, so no agent tool can change a note in the vault's `inbox/` or `notes/`.
+  - Capture, rewrite, discard, file, unfile, move, merge, unmerge, mark and the image routes are REST-only: no MCP tool wraps them, so no agent tool can change a note in the vault's `inbox/` or `notes/`.
 
 - `homelab.py` — Proxmox host and container status plus power actions (requires `PROXMOX_HOST`, `PROXMOX_READ_TOKEN`; actions need `PROXMOX_POWER_TOKEN`; `PROXMOX_CA_CERT` points at `pve-root-ca.pem`). Uses its own httpx client because Proxmox has its own CA. Which containers can be started/restarted is decided by the power token's Proxmox ACLs, not by this service; a Proxmox 403 is returned as 403.
   - `GET /homelab/host` — CPU, memory, root disk, uptime, storage pools

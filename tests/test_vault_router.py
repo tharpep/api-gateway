@@ -30,6 +30,7 @@ def http(monkeypatch):
     monkeypatch.setattr(settings, "vault_url", URL)
     monkeypatch.setattr(settings, "vault_api_key", "read-key")
     monkeypatch.setattr(settings, "vault_capture_key", "capture-key")
+    monkeypatch.setattr(settings, "vault_sazed_key", "")
     app = FastAPI()
     app.include_router(vault.router, prefix="/vault")
     client = TestClient(app)
