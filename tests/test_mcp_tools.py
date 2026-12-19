@@ -426,6 +426,15 @@ def test_plan_map_patch_signs_as_the_named_agent(sazed):
     assert client.calls[0][2]["author"] == "agent:orchestrator"
 
 
+def test_plan_map_patch_checks_the_agent_name(sazed):
+    client = sazed(200, MAP_REPLY)
+    asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent="Orch"))
+    assert client.calls[0][2]["author"] == "agent:orch"
+    with pytest.raises(ToolError):
+        asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent=":pryce"))
+    assert len(client.calls) == 1
+
+
 def test_a_bad_plan_map_slug_is_refused_before_sazed_is_called(sazed):
     client = sazed(200, MAP_REPLY)
     with pytest.raises(ToolError):

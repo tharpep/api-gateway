@@ -1958,9 +1958,12 @@ async def plan_map_patch(
     agent: str = "claude",
 ) -> dict[str, Any]:
     """Change a plan's map by id: a list of ops applied in order, all or nothing, with a
-    one-line reason and the version you read. Ops: put_map, put_lane, put_stop, put_edge,
-    remove. A put merges into the item with that id or adds it. A patch that removes more than
-    half the stops needs a reason starting with "rewrite:"."""
+    one-line reason and the version you read. Each op is an object such as
+    {"op": "put_stop", "stop": {"id": "triage", "sub": "done"}, "after": "intake"}: put_map
+    {map}, put_lane {lane, after}, put_stop {stop, after}, put_edge {edge}, remove {id}. A put
+    merges into the item with that id or adds it. remove takes a stop id, an edge as
+    "from->to", or an empty lane. A patch that removes or replaces more than half the stops
+    needs a reason starting with "rewrite:". agent is your name (lowercase a-z 0-9 . _ -)."""
     return await _sazed(
         "POST",
         f"/board/plans/{ids.slug(slug)}/map",
