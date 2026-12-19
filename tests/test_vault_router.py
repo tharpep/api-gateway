@@ -30,6 +30,7 @@ def http(monkeypatch):
     monkeypatch.setattr(settings, "vault_url", URL)
     monkeypatch.setattr(settings, "vault_api_key", "read-key")
     monkeypatch.setattr(settings, "vault_capture_key", "capture-key")
+    monkeypatch.setattr(settings, "vault_sazed_key", "")
     app = FastAPI()
     app.include_router(vault.router, prefix="/vault")
     client = TestClient(app)
@@ -713,3 +714,102 @@ def test_notes_sends_full_only_with_the_query(http):
     assert "full" not in fake.calls[0][1]["json"]
     assert http.get("/vault/notes", params={"full": "true"}).status_code == 200
     assert fake.calls[1][1]["json"]["full"] is True
+
+
+UNFILE = {"path": "notes/cooking/a.md", "version": "v7"}
+
+
+@pytest.fixture
+def sazed_key(monkeypatch):
+    monkeypatch.setattr(settings, "vault_sazed_key", "sazed-key")
+
+
+def test_file_sends_the_sazed_key_when_it_is_set(http, sazed_key):
+    """With the Sazed key set, filing sends it and never the agent key."""
+    fake = http.use(ok({"path": "notes/cooking/a.md", "filed": True}))
+    assert http.post("/vault/file", json=FILE).status_code == 200
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/file_under"
+    assert kwargs["headers"] == {"X-Vault-Key": "sazed-key"}
+
+
+def test_file_sends_the_agent_key_without_the_sazed_key(http, monkeypatch):
+    """With the Sazed key unset, filing falls back to the agent key."""
+    monkeypatch.setattr(settings, "vault_sazed_key", "")
+    fake = http.use(ok({"filed": True}))
+    assert http.post("/vault/file", json=FILE).status_code == 200
+    assert fake.calls[0][1]["headers"] == {"X-Vault-Key": "read-key"}
+
+
+def test_unfile_posts_unfile_verb_with_the_sazed_key(http, sazed_key):
+    """Unfile passes path and version, sends only the Sazed key and returns the result."""
+    result = {"path": "inbox/a.md", "from": "notes/cooking/a.md", "version": "v8"}
+    fake = http.use(ok(result))
+    r = http.post("/vault/unfile", json=UNFILE)
+    assert r.status_code == 200
+    assert r.json() == result
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/unfile"
+    assert kwargs["json"] == UNFILE
+    assert kwargs["headers"] == {"X-Vault-Key": "sazed-key"}
+    assert kwargs["timeout"] == 20.0
+
+
+def test_unfile_without_the_sazed_key_is_503_and_makes_no_call(http, monkeypatch):
+    """The agent key never stands in for the Sazed key on unfile."""
+    monkeypatch.setattr(settings, "vault_sazed_key", "")
+    fake = http.use(ok({}))
+    r = http.post("/vault/unfile", json=UNFILE)
+    assert r.status_code == 503
+    assert r.json()["detail"] == "Sazed's vault key not configured"
+    assert fake.calls == []
+
+
+def test_unfile_without_the_vault_url_is_503(http, sazed_key, monkeypatch):
+    """Without VAULT_URL no unfile request goes out."""
+    fake = http.use(ok({}))
+    monkeypatch.setattr(settings, "vault_url", "")
+    assert http.post("/vault/unfile", json=UNFILE).status_code == 503
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (409, {"conflict": "notes/cooking/a.md changed since it was filed"}),
+        (409, {"conflict": "inbox/a.md is taken now"}),
+        (403, {"refused": "no note at notes/cooking/a.md"}),
+    ],
+)
+def test_unfile_carries_the_vault_reason(http, sazed_key, status, body):
+    """A 409 or 403 from the vault keeps its status and its reason text."""
+    http.use(httpx.Response(status, json=body))
+    r = http.post("/vault/unfile", json=UNFILE)
+    assert r.status_code == status
+    assert r.json()["detail"] == next(iter(body.values()))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"path": "notes/a.md"},
+        {"version": "v1"},
+        {**UNFILE, "path": ""},
+        {**UNFILE, "path": "x" * 301},
+        {**UNFILE, "version": ""},
+        {**UNFILE, "version": "v" * 65},
+    ],
+)
+def test_unfile_refuses_invalid_body(http, sazed_key, body):
+    """A missing, empty or over-long path or version is a 422 and never reaches the service."""
+    fake = http.use(ok({}))
+    assert http.post("/vault/unfile", json=body).status_code == 422
+    assert fake.calls == []
+
+
+def test_unfile_accepts_the_limits(http, sazed_key):
+    """The longest path and version are inside the contract."""
+    http.use(ok({"path": "inbox/a.md"}))
+    body = {"path": "x" * 300, "version": "v" * 64}
+    assert http.post("/vault/unfile", json=body).status_code == 200

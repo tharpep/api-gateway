@@ -52,6 +52,11 @@ class MoveBody(BaseModel):
     topic: str = Field(min_length=1, max_length=40)
 
 
+class UnfileBody(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
+    version: str = Field(min_length=1, max_length=64)
+
+
 class MarkBody(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     pinned: StrictBool | None = None
@@ -153,7 +158,16 @@ async def file_under(body: FileBody):
     """File a note under a topic, with the reason (Sazed's route)."""
     # Sent only when set, so an older notes service still answers.
     args = body.model_dump(exclude=None if body.image_text else {"image_text"})
-    return await _call("file_under", settings.vault_api_key, args)
+    key = settings.vault_sazed_key or settings.vault_api_key
+    return await _call("file_under", key, args)
+
+
+@router.post("/unfile")
+async def unfile(body: UnfileBody):
+    """Undo a note's filing, back to the inbox (Sazed's route)."""
+    if not settings.vault_sazed_key:
+        raise HTTPException(503, "Sazed's vault key not configured")
+    return await _call("unfile", settings.vault_sazed_key, body.model_dump())
 
 
 @router.post("/move")
