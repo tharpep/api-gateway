@@ -21,15 +21,15 @@ GROUPS = {
     READ: """homelab_overview homelab_storage homelab_services homelab_container show_card
         calendar_today journal_summary kb_search tasks_list job_status bakeoff_status
         learning_summary list_jobs board_list board_card board_command dispatch_status
-        board_projects board_project plan_list plan_read plan_diff profile_list profile_read
-        mcp_server_list
+        board_projects board_project plan_list plan_read plan_map plan_diff profile_list
+        profile_read mcp_server_list
         vault_search vault_read vault_list vault_backlinks vault_unresolved vault_orphans
         vault_tags finance_overview""",
     READ_OPEN: "multi_search",
     WRITE: """journal_add tasks_add delegate_code_task continue_job resume_job start_bakeoff
         promote_bakeoff board_file_card board_add_project board_add_workstream plan_save
-        plan_create profile_save mcp_server_save vault_create vault_append vault_file_note
-        finance_add_balance finance_correct_balance finance_add_account""",
+        plan_map_patch plan_create profile_save mcp_server_save vault_create vault_append
+        vault_file_note finance_add_balance finance_correct_balance finance_add_account""",
     WRITE_IDEMPOTENT: """homelab_start_container board_move_card board_update_card
         board_update_cards board_approve_plan board_start_card vault_set_property
         finance_update_account""",
@@ -203,6 +203,7 @@ def test_a_job_card_is_refused(sazed):
 
 
 UUID = "11111111-2222-3333-4444-555555555555"
+PUT_STOP = {"op": "put_stop", "stop": {"id": "triage", "lane": "here", "title": "Triage"}}
 CRAFTED = [
     f"../../jobs/{UUID}/approve?",
     f"../../jobs/{UUID}/approve#",
@@ -261,6 +262,11 @@ ID_TOOLS = {
         lambda v: {"slug": v, "body": "b", "reason": "r", "expected_version": 1},
         r"/board/plans/ok-slug/versions",
     ),
+    "plan_map": (lambda v: {"slug": v, "version": 2}, r"/board/plans/ok-slug/map"),
+    "plan_map_patch": (
+        lambda v: {"slug": v, "ops": [PUT_STOP], "reason": "r", "expected_version": 1},
+        r"/board/plans/ok-slug/map",
+    ),
     "plan_diff": (lambda v: {"slug": v, "a": 1, "b": 2}, r"/board/plans/ok-slug/diff"),
     "plan_update": (lambda v: {"slug": v, "title": "t"}, r"/board/plans/ok-slug"),
     "profile_read": (lambda v: {"name": v}, r"/agents/profiles/ok-name"),
@@ -278,6 +284,8 @@ GOOD = {
     "plan_read": "ok-slug",
     "dispatch_status": "ok-slug",
     "plan_save": "ok-slug",
+    "plan_map": "ok-slug",
+    "plan_map_patch": "ok-slug",
     "plan_diff": "ok-slug",
     "plan_update": "ok-slug",
     "profile_read": "ok-name",
@@ -343,6 +351,124 @@ def test_an_empty_5xx_reads_as_a_line(monkeypatch):
     monkeypatch.setattr(mcp_server, "get_client", lambda: FakeClient(httpx.Response(503)))
     with pytest.raises(ToolError, match="^Sazed answered 503 with no detail$"):
         _run("board_start_card")
+
+
+MAP_OPS = [
+    PUT_STOP,
+    {"op": "put_edge", "edge": {"from": "triage", "to": "cards-true", "label": "then"}},
+    {"op": "remove", "id": "old-stop"},
+]
+MAP_REPLY = {
+    "slug": "p31-design-maps",
+    "version": 4,
+    "map": {"lanes": [], "stops": [], "edges": [], "problems": []},
+}
+
+
+def _tool_schema(name: str) -> dict:
+    return next(t for t in asyncio.run(mcp.list_tools()) if t.name == name).inputSchema
+
+
+def test_plan_map_takes_a_slug_and_an_optional_version():
+    schema = _tool_schema("plan_map")
+    assert schema["required"] == ["slug"]
+    assert set(schema["properties"]) == {"slug", "version"}
+
+
+def test_plan_map_patch_takes_ops_reason_and_a_version_and_an_optional_agent():
+    schema = _tool_schema("plan_map_patch")
+    assert set(schema["required"]) == {"slug", "ops", "reason", "expected_version"}
+    assert set(schema["properties"]) == {"slug", "ops", "reason", "expected_version", "agent"}
+
+
+def test_plan_map_is_data_only_with_no_card_meta():
+    """A card tool needs a sample and a schema in card_schemas.json; the map tools take neither."""
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    for name in ("plan_map", "plan_map_patch"):
+        assert "ui" not in (tools[name].meta or {}), name
+
+
+@pytest.mark.parametrize(
+    ("version", "query"), [(None, ""), (3, "?version=3")], ids=["newest", "pinned"]
+)
+def test_plan_map_gets_the_plans_map_at_a_version(sazed, version, query):
+    client = sazed(200, MAP_REPLY)
+    out = asyncio.run(mcp_server.plan_map("p31-design-maps", version))
+    assert client.calls == [
+        ("GET", f"http://sazed.test/board/plans/p31-design-maps/map{query}", None)
+    ]
+    assert out == MAP_REPLY
+
+
+def test_plan_map_patch_posts_ops_reason_version_and_an_agent_author(sazed):
+    client = sazed(200, MAP_REPLY)
+    out = asyncio.run(
+        mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "add the triage stop", 3)
+    )
+    assert client.calls == [
+        (
+            "POST",
+            "http://sazed.test/board/plans/p31-design-maps/map",
+            {
+                "ops": MAP_OPS,
+                "author": "agent:claude",
+                "reason": "add the triage stop",
+                "expected_version": 3,
+            },
+        )
+    ]
+    assert out == MAP_REPLY
+
+
+def test_plan_map_patch_signs_as_the_named_agent(sazed):
+    client = sazed(200, MAP_REPLY)
+    asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent="orchestrator"))
+    assert client.calls[0][2]["author"] == "agent:orchestrator"
+
+
+def test_plan_map_patch_checks_the_agent_name(sazed):
+    client = sazed(200, MAP_REPLY)
+    asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent="Orch"))
+    assert client.calls[0][2]["author"] == "agent:orch"
+    with pytest.raises(ToolError):
+        asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent=":pryce"))
+    assert len(client.calls) == 1
+
+
+def test_a_bad_plan_map_slug_is_refused_before_sazed_is_called(sazed):
+    client = sazed(200, MAP_REPLY)
+    with pytest.raises(ToolError):
+        asyncio.run(mcp_server.plan_map("../jobs", None))
+    with pytest.raises(ToolError):
+        asyncio.run(mcp_server.plan_map_patch("Bad Slug", MAP_OPS, "r", 1))
+    assert client.calls == []
+
+
+MAP_ERRORS = [
+    (404, "no plan nope"),
+    (409, "the map moved to version 5; read it again"),
+    (422, "no stop 'ghost'"),
+    (422, "a status on a stop linked to a card is refused: triage"),
+    (422, "removing 6 of 10 stops needs a reason starting 'rewrite:'"),
+    (422, "no change"),
+]
+
+
+@pytest.mark.parametrize(("status", "detail"), MAP_ERRORS)
+def test_sazed_map_refusals_reach_the_caller_unchanged(sazed, status, detail):
+    sazed(status, {"detail": detail})
+    with pytest.raises(ToolError) as patched:
+        asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3))
+    assert str(patched.value) == detail
+    with pytest.raises(ToolError) as read:
+        asyncio.run(mcp_server.plan_map("p31-design-maps", 9))
+    assert str(read.value) == detail
+
+
+def test_a_map_patch_422_list_reads_as_a_field_clause(sazed):
+    sazed(422, {"detail": [{"loc": ["body", "expected_version"], "msg": "Field required"}]})
+    with pytest.raises(ToolError, match="^expected_version: Field required$"):
+        asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3))
 
 
 def test_server_instructions_fit_the_cap():
