@@ -17,6 +17,7 @@ Kind = Literal["catalog", "reference", "learning"]
 _cache: tuple[float, list[dict]] | None = None
 _text_cache: tuple[float, str] | None = None
 _fetch_lock = asyncio.Lock()
+_text_lock = asyncio.Lock()
 
 
 def _fresh() -> list[dict] | None:
@@ -59,15 +60,18 @@ async def load_text(client: httpx.AsyncClient) -> str:
     global _text_cache
     if _text_cache is not None and time.monotonic() - _text_cache[0] < CACHE_SECONDS:
         return _text_cache[1]
-    try:
-        resp = await client.get(ATLAS_TEXT_URL, timeout=10.0)
-        resp.raise_for_status()
-    except httpx.HTTPError as e:
-        raise ToolError(f"Atlas index unreachable: {e}") from e
-    if not resp.text.startswith("# Atlas"):
-        raise ToolError("Atlas index is not valid: llms.txt has no Atlas heading")
-    _text_cache = (time.monotonic(), resp.text)
-    return resp.text
+    async with _text_lock:
+        if _text_cache is not None and time.monotonic() - _text_cache[0] < CACHE_SECONDS:
+            return _text_cache[1]
+        try:
+            resp = await client.get(ATLAS_TEXT_URL, timeout=10.0)
+            resp.raise_for_status()
+        except httpx.HTTPError as e:
+            raise ToolError(f"Atlas index unreachable: {e}") from e
+        if not resp.text.startswith("# Atlas"):
+            raise ToolError("Atlas index is not valid: llms.txt has no Atlas heading")
+        _text_cache = (time.monotonic(), resp.text)
+        return resp.text
 
 
 def _text(value: Any) -> str:

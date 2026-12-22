@@ -11,7 +11,7 @@ from app import atlas_index, mcp_server
 from app.config import settings
 from app.main import app
 from app.routers import atlas
-from tests.test_atlas_index import ENTRIES, TTL, Clock, Upstream
+from tests.test_atlas_index import ENTRIES, TTL, Clock, Upstream, many
 
 TEXT = "# Atlas\n## catalog\napi-gateway: One front for Google APIs\n"
 KEY = {"X-API-Key": "test-key"}
@@ -26,6 +26,7 @@ def gateway(monkeypatch):
     monkeypatch.setattr(atlas_index, "_cache", None)
     monkeypatch.setattr(atlas_index, "_text_cache", None)
     monkeypatch.setattr(atlas_index, "_fetch_lock", asyncio.Lock())
+    monkeypatch.setattr(atlas_index, "_text_lock", asyncio.Lock())
     http = TestClient(app)
     http.clock = clock
 
@@ -42,7 +43,8 @@ def gateway(monkeypatch):
 @pytest.mark.parametrize("path", ["/atlas/index", "/atlas/search"])
 def test_both_routes_need_the_api_key(gateway, path):
     upstream = gateway.use(TEXT)
-    assert gateway.get(path).status_code in (401, 403)
+    assert gateway.get(path).status_code == 401
+    assert gateway.get(path, headers={"X-API-Key": "wrong"}).status_code == 401
     assert upstream.fetches == 0
 
 
@@ -78,6 +80,8 @@ def test_a_bad_index_is_a_502_and_is_not_cached(gateway, bad):
     [
         {},
         {"query": "agents tracing"},
+        {"tag": "react"},
+        {"kind": "catalog"},
         {"tag": "tracing", "kind": "reference", "limit": 1},
         {"limit": 2, "offset": 1},
         {"limit": 0, "offset": -3},
@@ -89,6 +93,24 @@ def test_search_answers_what_the_mcp_tool_answers(gateway, args):
     r = gateway.get("/atlas/search", params=args, headers=KEY)
     assert r.status_code == 200
     assert r.json() == asyncio.run(mcp_server.atlas_search(**args))
+
+
+def test_search_and_the_mcp_tool_share_one_default_page_size(gateway):
+    gateway.use({"entries": many(60)})
+    got = gateway.get("/atlas/search", headers=KEY).json()
+    assert (len(got["entries"]), got["total"]) == (20, 60)
+    assert got == asyncio.run(mcp_server.atlas_search())
+
+
+def test_callers_waiting_on_a_cold_index_share_one_fetch(gateway):
+    upstream = Upstream(TEXT, delay=0.01)
+
+    async def go():
+        async with upstream.client() as client:
+            return await asyncio.gather(*(atlas_index.load_text(client) for _ in range(3)))
+
+    assert asyncio.run(go()) == [TEXT] * 3
+    assert upstream.fetches == 1
 
 
 def test_search_refuses_an_unknown_kind(gateway):
