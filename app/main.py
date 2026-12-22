@@ -21,6 +21,7 @@ from app.mcp_server import mcp as mcp_server
 from app.migrations import run_migrations
 from app.routers import (
     ai,
+    atlas,
     calendar,
     context,
     email,
@@ -169,6 +170,10 @@ app.include_router(
 )
 app.include_router(
     services.router, prefix="/homelab", tags=["homelab"], dependencies=[Depends(verify_api_key)]
+)
+
+app.include_router(
+    atlas.router, prefix="/atlas", tags=["atlas"], dependencies=[Depends(verify_api_key)]
 )
 
 app.include_router(
