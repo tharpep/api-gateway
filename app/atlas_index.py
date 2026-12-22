@@ -1,5 +1,6 @@
 """Fetch and search Atlas's public index.json."""
 
+import asyncio
 import time
 from typing import Any
 
@@ -12,33 +13,56 @@ CACHE_SECONDS = 300
 MAX_LIMIT = 50
 
 _cache: tuple[float, list[dict]] | None = None
+_fetch_lock = asyncio.Lock()
+
+
+def _fresh() -> list[dict] | None:
+    if _cache is not None and time.monotonic() - _cache[0] < CACHE_SECONDS:
+        return _cache[1]
+    return None
+
+
+def _validated(payload: Any) -> list[dict]:
+    entries = payload["entries"] if isinstance(payload, dict) else None
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("path"), str) for e in entries
+    ):
+        raise ValueError("entries must be a list of objects with a string path")
+    return entries
 
 
 async def load_index(client: httpx.AsyncClient) -> list[dict]:
     """Return the index entries, cached in-process for 300 seconds."""
     global _cache
-    now = time.monotonic()
-    if _cache is not None and now - _cache[0] < CACHE_SECONDS:
-        return _cache[1]
-    try:
-        resp = await client.get(ATLAS_INDEX_URL, timeout=10.0)
-        resp.raise_for_status()
-        entries = resp.json()["entries"]
-    except httpx.HTTPError as e:
-        raise ToolError(f"Atlas index unreachable: {e}") from e
-    except (ValueError, KeyError, TypeError) as e:
-        raise ToolError(f"Atlas index is not valid: {e}") from e
-    _cache = (now, entries)
-    return entries
+    if (cached := _fresh()) is not None:
+        return cached
+    async with _fetch_lock:
+        if (cached := _fresh()) is not None:
+            return cached
+        try:
+            resp = await client.get(ATLAS_INDEX_URL, timeout=10.0)
+            resp.raise_for_status()
+            entries = _validated(resp.json())
+        except httpx.HTTPError as e:
+            raise ToolError(f"Atlas index unreachable: {e}") from e
+        except (ValueError, KeyError) as e:
+            raise ToolError(f"Atlas index is not valid: {e}") from e
+        _cache = (time.monotonic(), entries)
+        return entries
 
 
-def _haystack(entry: dict) -> str:
-    parts = [entry.get("id", ""), entry.get("title", ""), entry.get("summary", ""), *_tags(entry)]
-    return " ".join(parts).lower()
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
 
 
 def _tags(entry: dict) -> list[str]:
-    return entry.get("tags") or []
+    tags = entry.get("tags")
+    return [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
+
+
+def _haystack(entry: dict) -> str:
+    parts = [_text(entry.get(k)) for k in ("id", "title", "summary")]
+    return " ".join([*parts, *_tags(entry)]).lower()
 
 
 def matching(
@@ -62,14 +86,3 @@ def matching(
 def clamp_limit(limit: int) -> int:
     """Keep a result limit between 1 and 50."""
     return max(1, min(limit, MAX_LIMIT))
-
-
-def search(
-    entries: list[dict],
-    query: str = "",
-    tag: str | None = None,
-    kind: str | None = None,
-    limit: int = 20,
-) -> list[dict[str, Any]]:
-    """The first `limit` matching entries, clamped to 1..50."""
-    return matching(entries, query, tag, kind)[: clamp_limit(limit)]
