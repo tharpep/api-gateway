@@ -520,7 +520,7 @@ async def kb_ingest_url(url: str, category: str | None = None) -> dict:
 async def atlas_search(
     query: str = "",
     tag: str | None = None,
-    kind: Literal["catalog", "reference", "learning"] | None = None,
+    kind: atlas_index.Kind | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> dict:
@@ -529,10 +529,7 @@ async def atlas_search(
     contained in an entry's id, title, summary or tags; tag matches one whole tag; kind is
     catalog, reference or learning. total counts every match; limit caps at 50, and offset pages
     through them. Each entry's url is its GitHub page."""
-    entries = await atlas_index.load_index(get_client())
-    hits = atlas_index.matching(entries, query, tag, kind)
-    start = max(0, offset)
-    return {"entries": hits[start : start + atlas_index.clamp_limit(limit)], "total": len(hits)}
+    return await atlas_index.search(get_client(), query, tag, kind, limit, offset)
 
 
 # ---------------------------------------------------------------- tasks

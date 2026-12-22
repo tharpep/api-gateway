@@ -27,6 +27,7 @@ Part of a personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed
 | `/search` | Web search + URL fetch | — |
 | `/github` | GitHub repos, issues, PRs, code | GitHub API |
 | `/sheets` | Google Sheets CRUD | Google Sheets |
+| `/atlas` | Atlas index and search | GitHub (public repo) |
 
 ## Setup
 
