@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from app import activity
+from app import activity, atlas_index
 from app import upstream_ids as ids
 from app.config import settings
 from app.dependencies import verify_api_key
@@ -512,6 +512,21 @@ async def kb_ingest_url(url: str, category: str | None = None) -> dict:
     """Fetch a web page and add it to Pryce's knowledge base. Only when he asks to save it."""
     data = await _kb("/kb/ingest/url", {"url": url, "category": category})
     return {k: data[k] for k in ("file_id", "filename", "category", "chunk_count", "summary")}
+
+
+@mcp.tool(annotations=_READ)
+async def atlas_search(
+    query: str = "",
+    tag: str | None = None,
+    kind: str | None = None,
+    limit: int = 20,
+) -> dict:
+    """Search Atlas, Pryce's public map of his tools, starters, references and learnings, to find
+    what he already has before building or choosing something. Every query word must match an
+    entry's id, title, summary or tags; tag and kind narrow it. Read-only."""
+    entries = await atlas_index.load_index(get_client())
+    hits = atlas_index.matching(entries, query, tag, kind)
+    return {"entries": hits[: atlas_index.clamp_limit(limit)], "total": len(hits)}
 
 
 # ---------------------------------------------------------------- tasks
