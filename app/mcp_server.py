@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from app import activity
+from app import activity, atlas_index
 from app import upstream_ids as ids
 from app.config import settings
 from app.dependencies import verify_api_key
@@ -54,6 +54,8 @@ mcp = FastMCP(
         "journal_* log and read Pryce's contributions journal (career or personal). kb_* search "
         "and add to his knowledge base. tasks_* read and add Google Tasks. multi_search looks up "
         "recent news and Hacker News posts. "
+        "atlas_search: check Atlas for an existing tool, starter or reference before building "
+        "or choosing one. "
         "board_command shows what is waiting on Pryce and what is running. "
         "Board rules: before work, find its project and step with board_projects and "
         "board_project. Read a plan with plan_read before changing its scope and pass its "
@@ -512,6 +514,25 @@ async def kb_ingest_url(url: str, category: str | None = None) -> dict:
     """Fetch a web page and add it to Pryce's knowledge base. Only when he asks to save it."""
     data = await _kb("/kb/ingest/url", {"url": url, "category": category})
     return {k: data[k] for k in ("file_id", "filename", "category", "chunk_count", "summary")}
+
+
+@mcp.tool(annotations=_READ)
+async def atlas_search(
+    query: str = "",
+    tag: str | None = None,
+    kind: Literal["catalog", "reference", "learning"] | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict:
+    """Search Atlas, Pryce's public map of his tools, starters, references and learnings, to find
+    what he already has before building or choosing something. Every query word must be
+    contained in an entry's id, title, summary or tags; tag matches one whole tag; kind is
+    catalog, reference or learning. total counts every match; limit caps at 50, and offset pages
+    through them. Each entry's url is its GitHub page."""
+    entries = await atlas_index.load_index(get_client())
+    hits = atlas_index.matching(entries, query, tag, kind)
+    start = max(0, offset)
+    return {"entries": hits[start : start + atlas_index.clamp_limit(limit)], "total": len(hits)}
 
 
 # ---------------------------------------------------------------- tasks
