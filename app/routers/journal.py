@@ -9,50 +9,22 @@ cursor uniquely identifies a position even when many entries share a date.
 """
 
 import base64
-import decimal
 import json
 import logging
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-import asyncpg
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from app.config import settings
+from app.db import get_pool
+from app.db import row as json_row
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_pool: asyncpg.Pool | None = None
-
 CATEGORIES: tuple[str, ...] = ("career", "personal")
-
-
-async def _get_pool() -> asyncpg.Pool:
-    global _pool
-    if _pool is None:
-        if not settings.database_url:
-            raise HTTPException(status_code=503, detail="Database not configured (DATABASE_URL)")
-        dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
-        _pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
-        logger.info("Journal DB pool ready")
-    return _pool
-
-
-def _row(rec: asyncpg.Record) -> dict:
-    out = {}
-    for k, v in rec.items():
-        if isinstance(v, decimal.Decimal):
-            out[k] = float(v)
-        elif isinstance(v, datetime):
-            out[k] = v.isoformat()
-        elif isinstance(v, date):
-            out[k] = v.isoformat()
-        else:
-            out[k] = v
-    return out
 
 
 def _encode_cursor(entry_date: str, created_at: str, entry_id: str) -> str:
@@ -112,7 +84,7 @@ async def list_entries(
         default=None, description="Opaque cursor from a previous response."
     ),
 ) -> dict:
-    pool = await _get_pool()
+    pool = get_pool()
 
     sub = subcategory or project
     conditions: list[str] = []
@@ -173,21 +145,21 @@ async def list_entries(
             str(last["id"]),
         )
 
-    return {"entries": [_row(r) for r in page], "next_cursor": next_cursor}
+    return {"entries": [json_row(r) for r in page], "next_cursor": next_cursor}
 
 
 @router.get("/entries/{entry_id}")
 async def get_entry(entry_id: UUID) -> dict:
-    pool = await _get_pool()
+    pool = get_pool()
     row = await pool.fetchrow("SELECT * FROM journal_entries WHERE id = $1", entry_id)
     if not row:
         raise HTTPException(status_code=404, detail="Entry not found")
-    return _row(row)
+    return json_row(row)
 
 
 @router.post("/entries", status_code=201)
 async def create_entry(body: EntryIn) -> dict:
-    pool = await _get_pool()
+    pool = get_pool()
     row = await pool.fetchrow(
         """INSERT INTO journal_entries
                (entry_date, category, subcategory, title, body, tags)
@@ -200,12 +172,12 @@ async def create_entry(body: EntryIn) -> dict:
         body.body,
         body.tags,
     )
-    return _row(row)
+    return json_row(row)
 
 
 @router.patch("/entries/{entry_id}")
 async def update_entry(entry_id: UUID, body: EntryUpdate) -> dict:
-    pool = await _get_pool()
+    pool = get_pool()
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
     if not fields:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -217,12 +189,12 @@ async def update_entry(entry_id: UUID, body: EntryUpdate) -> dict:
     )
     if not row:
         raise HTTPException(status_code=404, detail="Entry not found")
-    return _row(row)
+    return json_row(row)
 
 
 @router.delete("/entries/{entry_id}", status_code=204)
 async def delete_entry(entry_id: UUID) -> None:
-    pool = await _get_pool()
+    pool = get_pool()
     result = await pool.execute("DELETE FROM journal_entries WHERE id = $1", entry_id)
     if result == "DELETE 0":
         raise HTTPException(status_code=404, detail="Entry not found")
@@ -240,7 +212,7 @@ async def list_categories() -> list[str]:
 @router.get("/subcategories")
 async def list_subcategories(category: str | None = Query(default=None)) -> list[str]:
     """Return distinct subcategory names, optionally filtered by category."""
-    pool = await _get_pool()
+    pool = get_pool()
     if category:
         rows = await pool.fetch(
             "SELECT DISTINCT subcategory FROM journal_entries WHERE category = $1 "
@@ -302,7 +274,7 @@ async def journal_summary(
         end_date = date.today()
 
     sub = subcategory or project
-    pool = await _get_pool()
+    pool = get_pool()
     conditions = ["entry_date >= $1", "entry_date <= $2"]
     params: list = [start_date, end_date]
     idx = 3
@@ -322,7 +294,7 @@ async def journal_summary(
         f"ORDER BY entry_date DESC, created_at DESC"
     )
     rows = await pool.fetch(sql, *params)
-    entries = [_row(r) for r in rows]
+    entries = [json_row(r) for r in rows]
 
     by_date: dict[str, list[dict]] = {}
     for e in entries:
@@ -370,7 +342,7 @@ async def export_entries(
         end_date = date.today()
 
     sub = subcategory or project
-    pool = await _get_pool()
+    pool = get_pool()
     conditions = ["entry_date >= $1", "entry_date <= $2"]
     params: list = [start_date, end_date]
     idx = 3
@@ -390,7 +362,7 @@ async def export_entries(
         f"ORDER BY entry_date ASC, created_at ASC"
     )
     rows = await pool.fetch(sql, *params)
-    entries = [_row(r) for r in rows]
+    entries = [json_row(r) for r in rows]
 
     if not entries:
         return "No journal entries found for the given range."

@@ -60,7 +60,7 @@ TRAIL = snapshot(CHECKING, 100, date(2026, 11, 28))
 def db(monkeypatch):
     seen = {"added": [], "corrected": []}
 
-    async def no_pool():
+    def no_pool():
         raise AssertionError("the tools never open a pool")
 
     async def list_accounts(include_inactive):

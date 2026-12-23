@@ -28,11 +28,13 @@ Tests: `poetry run pytest -q`. `tests/test_mcp_tools.py` pins the MCP tool names
 
 ## Architecture
 
-**Entry point:** `app/main.py` — creates FastAPI app, registers middleware (CORS, rate limiting), runs DB migrations on startup via lifespan, and mounts all routers with optional API key auth via `Depends(verify_api_key)`.
+**Entry point:** `app/main.py` — creates FastAPI app, registers middleware (CORS, rate limiting), runs DB migrations and opens the database pool on startup via lifespan, and mounts all routers with optional API key auth via `Depends(verify_api_key)`.
 
 **Configuration:** `app/config.py` — single `Settings` class using pydantic-settings, loads from `.env` file. All env vars have empty-string defaults so the app starts without them. Accessed via the `settings` singleton.
 
 **Authentication:** `app/dependencies.py` — `verify_api_key()` accepts `X-API-Key` header or `Authorization: Bearer` token. Auth is **disabled** when `API_KEY` env var is empty (local dev mode), except on the MCP mount, which answers 503 until a key is set. Applied as a dependency on all routers except `/health`.
+
+**Database:** `app/db.py` holds the one asyncpg pool. A route calls `get_pool()`, which answers 503 when `DATABASE_URL` is empty. Code that must carry on without a database calls `find_pool()`, which returns `None`. `row()` turns a record into JSON-ready values.
 
 ### Migrations (`app/migrations/`)
 
