@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # Tavily (web search)
     tavily_api_key: str = ""
 
-    # Finance DB (same Neon DB as Sazed — set DATABASE_URL here)
+    # The gateway's own Postgres database
     database_url: str = ""
 
     # GitHub
