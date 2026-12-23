@@ -15,9 +15,9 @@ logger = logging.getLogger(__name__)
 
 _MIGRATIONS_DIR = Path(__file__).parent
 
-# The gateway keeps its own tracker because on GCP it shares a database with Sazed, whose
-# `schema_migrations` already holds versions 001-041: any gateway version recorded there
-# would count as applied and be skipped. Every migration must therefore be safe to replay,
+# The gateway keeps its own tracker because it once shared a database with Sazed, whose
+# `schema_migrations` already held versions 001-041: any gateway version recorded there
+# would have counted as applied and been skipped. Every migration must therefore be safe to replay,
 # since databases that ran them under the old shared tracker run them again once.
 _TRACKER = "gateway_schema_migrations"
 
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS {_TRACKER} (
 
 _FILENAME_RE = re.compile(r"^(\d{3})_([\w_]+)\.sql$")
 
-# Serializes concurrent runs (two Cloud Run instances starting together) so one waits
+# Serializes concurrent runs (two instances starting together) so one waits
 # instead of both applying the same version. Distinct from Sazed's key (472819335) so the
 # two services never wait on each other's startup.
 _MIGRATION_LOCK_KEY = 581302447

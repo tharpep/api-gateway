@@ -62,6 +62,8 @@ docker build -t api-gateway .
 docker run -p 8000:8000 --env-file .env api-gateway
 ```
 
+The image leaves out `registry/`, so the homelab service list and map are missing from it.
+
 ## API Docs
 
 Available at `/docs` (Swagger) or `/redoc` when running.

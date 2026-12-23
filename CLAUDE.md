@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see `docs/architecture.md` for how the pieces connect.
+Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed) for the full picture and `docs/architecture.md` for this service's routers.
 
 Managed with **Poetry**. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`).
 
@@ -58,7 +58,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
 
 **Fully implemented:**
 
-- `health.py` — `GET /health` (public)
+- `health.py` — `GET /health` and `GET /health/integrations` (both public)
 - `notify.py` — Pushover. `POST /notify` (title, message, url, url_title, ttl; optional `document` and base64 image attachment) and `POST /notify/file` (multipart). A request with `kind` and `refs` (ids: `job`, `card`, `automation`, `dispatch`, `service`, or a `url`) gets its priority, ttl, button label and console link from that kind's rule in `app/notices.py`, the one table of notice kinds; the link is `CONSOLE_URL` plus `?open=<kind>:<id>` or `?page=<hub>.<view>[.<sub>]`, which the console reads once on load. A notice is never lost to its link or rule: an unknown kind goes out with the caller's own fields, a bad ref loses only its link, and a url over 512 characters or a ttl under 1 is dropped from the message. Images up to 5 MB ride along as the attachment; a long document or any other file is stored in `phone_items` (migration 004, kept 30 days) and the notification links to `GET /notify/items/{id}` (page) and `/items/{id}/file`. Non-image files are always served as downloads, so uploaded HTML/SVG can't run script on this origin.- `ai.py` — OpenAI-compatible LLM proxy (`/ai/v1/chat/completions`, `/ai/v1/chat/completions/stream`, `/ai/v1/models`)
 - `calendar.py` — Google Calendar full CRUD:
   - `GET /calendar/today`, `GET /calendar/events`, `GET /calendar/availability`
@@ -189,15 +189,19 @@ Streamable-HTTP MCP server (official `mcp` SDK, FastMCP, stateless + JSON respon
 
 Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts this service also has.
 
-- The service starter, `starters/service/template/`, has the lifespan, settings, the asyncpg pool,
-  the migration runner, the API-key check, the pooled HTTP client, health, CI and the deploy. Before
-  changing one of those here, read the starter's version and bring over what is better in it.
-- Keep this service's own values: the `gateway_schema_migrations` table and its lock key, the runner
-  and unit names, the 503 a route answers when no database is set, and CI's card-schema check and
-  lint on changed lines only.
-- `/health` here does not ask the database, unlike the starter's. Most routes work without it, and
-  the deploy rolls back when `/health` is not a 200. The console's Gateway page reads its
-  `endpoints` list.
+- The service starter, `starters/service/template/` in the Atlas repo, has the lifespan, settings,
+  the asyncpg pool, the migration runner, the API-key check, the pooled HTTP client, health, CI and
+  the deploy, as `.jinja` templates. Before changing one of those here, read the starter's version
+  and bring over what is better in it, line by line and not as a whole file.
+- Lifespan: keep the health poller and the MCP session manager. Without them alerts and `/mcp/` stop
+  while `/health` still answers 200, so the deploy does not roll back.
+- Database: keep the `gateway_schema_migrations` table and its lock key, the pool size, and the 503 a
+  route answers when no database is set.
+- Health: `/health` does not ask the database, because most routes work without it and the deploy
+  rolls back when it is not a 200. Keep its `endpoints` list and `/health/integrations`: the console
+  reads both, and the homelab map reads the second.
+- CI and deploy: keep the runner and unit names, the card-schema check, and lint on changed lines
+  only, with no format check.
 - When a fix here would help every service, open a second PR that makes it in the starter.
 - This repo is older than the starter and has no `.copier-answers.yml`, so `copier update` does not
   work here.

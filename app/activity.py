@@ -3,8 +3,7 @@
 Sazed records its own work in Postgres; the gateway's (Pushovers sent, outages, disk and deploy
 alerts, MCP tool calls) only lives here. Sazed polls `GET /activity/events?after=<seq>` every
 few seconds and stores what's new. Kept in memory on purpose: a restart starts a new `boot`, and
-Sazed simply picks up from there. No migration, so nothing to collide with on GCP's shared
-migration counter.
+Sazed simply picks up from there.
 """
 
 import uuid
