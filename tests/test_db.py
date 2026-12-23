@@ -1,6 +1,7 @@
 import asyncio
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from app import db, service_health
+from app import db, main, service_health
 from app.routers import journal, notify
 
 APP = Path(db.__file__).parent
@@ -50,6 +51,34 @@ def test_startup_migrates_before_it_opens_the_pool_and_shutdown_closes_it(monkey
 
     asyncio.run(db.close_pool())
     assert pool.closed and db.find_pool() is None
+
+
+def test_the_app_opens_the_pool_before_the_poller_and_closes_it_after(monkeypatch):
+    calls = []
+
+    def note(name):
+        async def step():
+            calls.append(name)
+
+        return step
+
+    @asynccontextmanager
+    async def serving():
+        calls.append("serve")
+        yield
+
+    monkeypatch.setattr(main, "init_pool", note("open"))
+    monkeypatch.setattr(main, "close_pool", note("close"))
+    monkeypatch.setattr(main.service_health, "start", lambda: calls.append("poll"))
+    monkeypatch.setattr(main.service_health, "stop", note("stop polling"))
+    monkeypatch.setattr(main.mcp_server.session_manager, "run", serving)
+
+    async def run():
+        async with main.lifespan(main.app):
+            pass
+
+    asyncio.run(run())
+    assert calls == ["open", "poll", "serve", "stop polling", "close"]
 
 
 def test_without_a_database_the_routes_answer_503_and_the_poller_carries_on(monkeypatch, startup):

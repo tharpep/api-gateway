@@ -10,7 +10,6 @@ cursor uniquely identifies a position even when many entries share a date.
 
 import base64
 import json
-import logging
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
@@ -21,7 +20,6 @@ from pydantic import BaseModel
 from app.db import get_pool
 from app.db import row as json_row
 
-logger = logging.getLogger(__name__)
 router = APIRouter()
 
 CATEGORIES: tuple[str, ...] = ("career", "personal")
