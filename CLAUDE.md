@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed) for the full picture and `docs/architecture.md` for this service's routers.
+Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed) for the full picture and `docs/architecture.md` for a diagram of the core routers.
 
 Managed with **Poetry**. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`).
 
