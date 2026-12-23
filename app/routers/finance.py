@@ -8,8 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.db import row
 from app.finance import store
-from app.finance.db import row
 from app.finance.figures import (
     age_days,
     current_figure,

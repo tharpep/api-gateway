@@ -16,12 +16,12 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import asyncpg
 import httpx
 from fastapi import HTTPException
 
 from app import activity, alerts
 from app.config import settings
+from app.db import find_pool, get_pool
 from app.http_client import get_client
 from app.registry import ServiceDef, load_registry
 from app.routers import homelab
@@ -35,25 +35,16 @@ _TCP_TIMEOUT = 3.0
 # service_id -> latest in-memory result (see _record)
 _latest: dict[str, dict[str, Any]] = {}
 _last_cycle_at: datetime | None = None
-_pool: asyncpg.Pool | None = None
 _task: asyncio.Task | None = None
 
 
 # ---------------------------------------------------------------- database
 
 
-async def _get_pool() -> asyncpg.Pool | None:
-    global _pool
-    if _pool is None and settings.database_url:
-        dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
-        _pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=3)
-    return _pool
-
-
 async def get_states() -> dict[str, dict[str, Any]] | None:
     """All service_state rows by id, or None if Postgres is unavailable."""
     try:
-        pool = await _get_pool()
+        pool = find_pool()
         if pool is None:
             return None
         rows = await pool.fetch("SELECT * FROM service_state")
@@ -65,7 +56,7 @@ async def get_states() -> dict[str, dict[str, Any]] | None:
 
 async def get_events(service_id: str, limit: int = 50) -> list[dict[str, Any]] | None:
     try:
-        pool = await _get_pool()
+        pool = find_pool()
         if pool is None:
             return None
         rows = await pool.fetch(
@@ -87,9 +78,7 @@ async def set_state(
     notes: str | None,
 ) -> dict[str, Any]:
     """Update console-editable state. maintenance_minutes=0 ends a maintenance window."""
-    pool = await _get_pool()
-    if pool is None:
-        raise HTTPException(503, "Database not configured (DATABASE_URL)")
+    pool = get_pool()
     maintenance_until = None
     if maintenance_minutes:
         maintenance_until = datetime.now(UTC) + timedelta(minutes=maintenance_minutes)
@@ -204,7 +193,7 @@ def _record(svc: ServiceDef, ok: bool | None, detail: str, latency_ms: int | Non
 
 
 async def _persist(changes: list[tuple[ServiceDef, bool | None, bool | None]]) -> None:
-    pool = await _get_pool()
+    pool = find_pool()
     if pool is None:
         return
     now = datetime.now(UTC)
@@ -339,8 +328,6 @@ def start() -> None:
 async def stop() -> None:
     if _task is not None:
         _task.cancel()
-    if _pool is not None:
-        await _pool.close()
 
 
 def snapshot() -> tuple[dict[str, dict[str, Any]], datetime | None, bool]:
@@ -356,7 +343,7 @@ async def uptime_percent(service_ids: list[str], days: int = 7) -> float | None:
         return None
     since = datetime.now(UTC) - timedelta(days=days)
     try:
-        pool = await _get_pool()
+        pool = find_pool()
         if pool is None:
             return None
         rows = await pool.fetch(

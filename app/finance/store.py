@@ -7,7 +7,7 @@ from uuid import UUID
 
 import asyncpg
 
-from app.finance.db import get_pool
+from app.db import get_pool
 from app.finance.schedule import occurrences
 from app.finance.types import Charge
 
@@ -98,12 +98,12 @@ def _set_clause(columns: Mapping[str, str], fields: Mapping[str, Any], first: in
 
 
 async def _fetch(sql: str, *args: Any) -> list[dict]:
-    pool = await get_pool()
+    pool = get_pool()
     return [dict(r) for r in await pool.fetch(sql, *args)]
 
 
 async def _fetchrow(sql: str, *args: Any) -> dict | None:
-    pool = await get_pool()
+    pool = get_pool()
     rec = await pool.fetchrow(sql, *args)
     return dict(rec) if rec else None
 
@@ -186,7 +186,7 @@ async def correct_snapshot(
     id: UUID, value: float, as_of: date | None, note: str | None
 ) -> tuple[dict, dict] | None:
     """Replace a snapshot with an edit in one transaction; returns (rejected, new)."""
-    pool = await get_pool()
+    pool = get_pool()
     async with pool.acquire() as conn, conn.transaction():
         old = await conn.fetchrow("SELECT * FROM balance_snapshots WHERE id = $1 FOR UPDATE", id)
         if old is None:
@@ -237,7 +237,7 @@ async def update_charge(id: UUID, fields: Mapping[str, Any], today: date) -> dic
         or fields.get("active") is False
     )
     reprice = {"amount", "approx"} & fields.keys()
-    pool = await get_pool()
+    pool = get_pool()
     async with pool.acquire() as conn, conn.transaction():
         try:
             rec = await conn.fetchrow(
@@ -294,7 +294,7 @@ async def ensure_dues(today: date, days: int) -> None:
             )
     if not made:
         return
-    pool = await get_pool()
+    pool = get_pool()
     await pool.executemany(
         """INSERT INTO due_instances
                (charge_id, account_id, name, kind, due_date, amount, approx, autopay,
@@ -347,7 +347,7 @@ async def update_due(id: UUID, fields: Mapping[str, Any]) -> dict | None:
 
 
 async def delete_due(id: UUID) -> None:
-    pool = await get_pool()
+    pool = get_pool()
     await pool.execute("DELETE FROM due_instances WHERE id = $1", id)
 
 
@@ -367,7 +367,7 @@ async def update_income(id: UUID, fields: Mapping[str, Any]) -> dict | None:
 
 
 async def deactivate_income(id: UUID) -> None:
-    pool = await get_pool()
+    pool = get_pool()
     await pool.execute("UPDATE income SET active = false WHERE id = $1", id)
 
 
@@ -388,5 +388,5 @@ async def create_money_in(fields: Mapping[str, Any]) -> dict:
 
 
 async def delete_money_in(id: UUID) -> bool:
-    pool = await get_pool()
+    pool = get_pool()
     return await pool.fetchval("DELETE FROM money_in WHERE id = $1 RETURNING true", id) is True

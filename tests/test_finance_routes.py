@@ -76,7 +76,7 @@ def api(monkeypatch):
     async def noop(*args, **kwargs):
         return None
 
-    async def no_pool():
+    def no_pool():
         raise AssertionError("the routes never open a pool")
 
     monkeypatch.setattr(store, "get_pool", no_pool)

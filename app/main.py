@@ -13,12 +13,12 @@ from slowapi.errors import RateLimitExceeded
 
 from app import activity, service_health
 from app.config import settings
+from app.db import close_pool, init_pool
 from app.dependencies import verify_api_key
 from app.http_client import shutdown as http_client_shutdown
 from app.http_client import startup as http_client_startup
 from app.mcp_server import build_app as build_mcp_app
 from app.mcp_server import mcp as mcp_server
-from app.migrations import run_migrations
 from app.routers import (
     ai,
     atlas,
@@ -74,21 +74,14 @@ async def lifespan(_: FastAPI):
     _configure_sentry()
     await http_client_startup()
 
-    # Run pending migrations before serving traffic. Failures crash startup so
-    # Cloud Run keeps the previous revision live instead of running half-applied
-    # schema.
-    if settings.database_url:
-        dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
-        await run_migrations(dsn)
-    else:
-        logger.info("DATABASE_URL not set; skipping migrations")
-
+    await init_pool()
     service_health.start()  # no-op unless PROXMOX_HOST is set (homelab only)
 
     async with mcp_server.session_manager.run():
         yield
 
     await service_health.stop()
+    await close_pool()
     await http_client_shutdown()
 
 

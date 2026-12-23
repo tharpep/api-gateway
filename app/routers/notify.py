@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app import activity, notices
 from app.config import settings
+from app.db import get_pool
 from app.http_client import get_client
 from app.notices import Priority
 
@@ -182,19 +183,6 @@ async def send_notice(
 
 # ---------------------------------------------------------------- stored items
 
-_pool: asyncpg.Pool | None = None
-
-
-async def _get_pool() -> asyncpg.Pool:
-    global _pool
-    if _pool is None:
-        if not settings.database_url:
-            raise HTTPException(status_code=503, detail="Database not configured (DATABASE_URL)")
-        dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
-        _pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=3)
-    return _pool
-
-
 def item_url(item_id: uuid.UUID) -> str:
     return f"{settings.console_url.rstrip('/')}/gw/notify/items/{item_id}"
 
@@ -205,7 +193,7 @@ async def _store_item(
     link: str | None,
     file: tuple[str, bytes, str] | None,
 ) -> uuid.UUID:
-    pool = await _get_pool()
+    pool = get_pool()
     item_id = uuid.uuid4()
     name, data, content_type = file if file else (None, None, None)
     async with pool.acquire() as conn:
@@ -355,7 +343,7 @@ def _linkify(text: str) -> str:
 
 
 async def _get_item(item_id: uuid.UUID, with_file: bool) -> asyncpg.Record:
-    pool = await _get_pool()
+    pool = get_pool()
     columns = "*" if with_file else (
         "id, created_at, expires_at, title, body, link, file_name, content_type"
     )
