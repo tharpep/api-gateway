@@ -9,7 +9,7 @@ Part of a personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed
 | Related repo | How it uses this gateway |
 |-------------|--------------------------|
 | [sazed](https://github.com/tharpep/sazed) | All tool calls (calendar, tasks, email, storage, github, sheets, AI, KB) |
-| [knowledge-base](https://github.com/tharpep/knowledge-base) | Drive file access via `/storage`, LLM calls via `/ai` |
+| [knowledge-base](https://github.com/tharpep/knowledge-base) | LLM calls via `/ai`, web page fetches via `/search` |
 | [automations](https://github.com/tharpep/automations) | Script integrations via `GATEWAY_URL` + `GATEWAY_API_KEY` |
 
 ## Endpoints
@@ -53,14 +53,14 @@ If `API_KEY` is empty, no authentication is required (local dev). The MCP mount 
 
 ## Deployment
 
-Deploys to GCP Cloud Run via Docker on push to `main` (GitHub Actions).
+A push to `main` deploys to the homelab through `.github/workflows/deploy-homelab.yml`. The workflow restarts the service, waits for `/health`, and goes back to the previous commit when it does not answer.
+
+To run it in Docker instead:
 
 ```bash
 docker build -t api-gateway .
 docker run -p 8000:8000 --env-file .env api-gateway
 ```
-
-One-time GCP setup: enable Cloud Run + Artifact Registry, create repo `api-gateway` in `us-central1`, create a service account with Cloud Run Admin + Artifact Registry Writer + Service Account User, add `GCP_SA_KEY` and `GCP_PROJECT_ID` secrets to GitHub. Set Cloud Run env vars in the Console after the first deploy.
 
 ## API Docs
 

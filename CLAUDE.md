@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see `developmentplan.md` for the full architecture.
+Personal API gateway built with **FastAPI** (Python 3.11+) that provides a unified interface for multiple external services. Part of a larger personal AI ecosystem — see `docs/architecture.md` for how the pieces connect.
 
-Managed with **Poetry**. Deployed via **Docker** to **GCP Cloud Run** through GitHub Actions CI/CD.
+Managed with **Poetry**. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`).
 
 ## Commands
 
@@ -36,7 +36,7 @@ Tests: `poetry run pytest -q`. `tests/test_mcp_tools.py` pins the MCP tool names
 
 ### Migrations (`app/migrations/`)
 
-Forward-only numbered SQL migrations. Files named `NNN_name.sql` are applied in order on app startup (via the FastAPI lifespan in `main.py`) inside a transaction, under an advisory lock so instances starting together don't race. A `gateway_schema_migrations(version, name, applied_at)` table tracks what's been run. It is the gateway's own: on GCP the gateway shares a database with Sazed, whose `schema_migrations` holds 001-041, so a shared tracker silently skipped gateway versions. Every migration must be safe to replay (`IF NOT EXISTS`, guarded renames), because databases that ran 001-004 under the old tracker run them once more. Failures crash startup so Cloud Run keeps the previous revision live instead of running half-applied schema. To add a new change, drop the next numbered SQL file in this directory.
+Forward-only numbered SQL migrations. Files named `NNN_name.sql` are applied in order on app startup (via the FastAPI lifespan in `main.py`) inside a transaction, under an advisory lock so instances starting together don't race. A `gateway_schema_migrations(version, name, applied_at)` table tracks what's been run. It is the gateway's own because the gateway once shared a database with Sazed, whose `schema_migrations` made gateway versions look applied. Every migration must be safe to replay (`IF NOT EXISTS`, guarded renames), because databases that ran 001-004 under the old tracker run them once more. A failure stops startup, and the deploy then goes back to the previous commit. To add a new change, drop the next numbered SQL file in this directory.
 
 ### AI Provider System (`app/providers/`)
 
@@ -185,12 +185,29 @@ Streamable-HTTP MCP server (official `mcp` SDK, FastMCP, stateless + JSON respon
 - `context.py` — `GET /context/now` returns placeholder; aggregated context snapshot not built yet
 - `webhooks.py` — `POST /webhooks/github` checks GitHub's HMAC signature (fails closed without `GITHUB_WEBHOOK_SECRET`) and forwards pull requests, issues, issue comments, reviews and review comments to Sazed's `POST /events/github` in one flat shape (`normalize_github`). Sazed decides what each starts. GitHub reaches it through the `sazed-worker-tharpep` App's webhook: a public endpoint that serves only that path and proxies straight to this service, skipping the console's proxy so public traffic never gets the gateway key. The secret is set on the App through its JWT (`PATCH /app/hook/config`) from this host, so it only lives in the env file. `POST /webhooks/ingest` is still a stub
 
+## What Atlas already settled
+
+Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts this service also has.
+
+- The service starter, `starters/service/template/`, has the lifespan, settings, the asyncpg pool,
+  the migration runner, the API-key check, the pooled HTTP client, health, CI and the deploy. Before
+  changing one of those here, read the starter's version and bring over what is better in it.
+- Keep this service's own values: the `gateway_schema_migrations` table and its lock key, the runner
+  and unit names, the 503 a route answers when no database is set, and CI's card-schema check and
+  lint on changed lines only.
+- `/health` here does not ask the database, unlike the starter's. Most routes work without it, and
+  the deploy rolls back when `/health` is not a 200. The console's Gateway page reads its
+  `endpoints` list.
+- When a fix here would help every service, open a second PR that makes it in the starter.
+- This repo is older than the starter and has no `.copier-answers.yml`, so `copier update` does not
+  work here.
+
 ## Key Conventions
 
 - **Ruff** for linting and formatting: line length 100, target Python 3.11, rules: E, F, I, UP
 - All external API calls use **httpx**, via one pooled `httpx.AsyncClient` (`app/http_client.py`, opened/closed by the FastAPI lifespan) — call `get_client()` rather than constructing a new client per request
 - Streaming AI responses use **Server-Sent Events** (SSE) format
 - CORS allows `localhost:3000` and `localhost:3001` by default (configurable in settings)
-- Docker uses `PORT` env var (Cloud Run sets 8080), falls back to 8000
+- The Docker image listens on `PORT`, or 8000 when it is unset
 - Google API routers all call `app.auth.token_manager.google_request()` for authenticated requests — a single shared access-token cache (behind an `asyncio.Lock`) and 401-retry, instead of a per-router copy
 - Schema changes go in `app/migrations/` as numbered SQL files; never use lazy `CREATE TABLE` inside a router
