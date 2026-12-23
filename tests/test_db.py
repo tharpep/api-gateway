@@ -67,6 +67,7 @@ def test_the_app_opens_the_pool_before_the_poller_and_closes_it_after(monkeypatc
         calls.append("serve")
         yield
 
+    monkeypatch.setattr(main.settings, "sentry_dsn", "")
     monkeypatch.setattr(main, "init_pool", note("open"))
     monkeypatch.setattr(main, "close_pool", note("close"))
     monkeypatch.setattr(main.service_health, "start", lambda: calls.append("poll"))
