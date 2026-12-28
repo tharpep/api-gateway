@@ -3432,6 +3432,237 @@
       "tasks"
     ]
   },
+  "PlanMapWidget": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "slug": {
+        "type": "string"
+      },
+      "version": {
+        "type": "number",
+        "description": "The plan version the map was read at"
+      },
+      "title": {
+        "description": "The plan's title; the slug when absent",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "map": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "lanes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "sub": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ]
+                }
+              },
+              "stops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "lane": {
+                      "type": "string",
+                      "description": "The id of the lane the stop sits in"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "sub": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "links": {
+                      "description": "item:<uuid> or section:<id>",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "description": "Set by hand; the board decides it when the stop links a card",
+                      "type": "string",
+                      "enum": [
+                        "done",
+                        "dropped",
+                        "needs_me",
+                        "in_flight",
+                        "blocked",
+                        "next",
+                        "planned"
+                      ]
+                    },
+                    "resolved": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "done",
+                            "dropped",
+                            "needs_me",
+                            "in_flight",
+                            "blocked",
+                            "next",
+                            "planned"
+                          ]
+                        },
+                        "progress": {
+                          "type": "object",
+                          "properties": {
+                            "done": {
+                              "type": "number"
+                            },
+                            "total": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "done",
+                            "total"
+                          ]
+                        },
+                        "by_hand": {
+                          "type": "boolean"
+                        },
+                        "cards": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "stage": {
+                                "type": "string",
+                                "enum": [
+                                  "inbox",
+                                  "next",
+                                  "doing",
+                                  "needs_me",
+                                  "done",
+                                  "dismissed",
+                                  "stale",
+                                  "parked"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "title",
+                              "stage"
+                            ]
+                          }
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "progress",
+                        "by_hand",
+                        "cards"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "lane",
+                    "title",
+                    "resolved"
+                  ]
+                }
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ]
+                }
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "stop": {
+                      "type": "string"
+                    },
+                    "link": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "stop",
+                    "link"
+                  ]
+                },
+                "description": "Links that point at nothing"
+              }
+            },
+            "required": [
+              "lanes",
+              "stops",
+              "edges",
+              "problems"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A plan's map as plan_map returns it, with each stop resolved from the board; null when the plan has none"
+      }
+    },
+    "required": [
+      "slug",
+      "version",
+      "map"
+    ]
+  },
   "TaskWidget": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",

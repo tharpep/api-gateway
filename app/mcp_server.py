@@ -245,6 +245,7 @@ for _widget in (
     "PullRequestWidget",
     "DispatchRunWidget",
     "TaskWidget",
+    "PlanMapWidget",
 ):
     _register_card(_widget)
 
@@ -1958,7 +1959,7 @@ async def plan_save(
     )
 
 
-@mcp.tool(annotations=_READ)
+@mcp.tool(meta=_card("PlanMapWidget"), annotations=_READ)
 async def plan_map(slug: str, version: int | None = None) -> dict[str, Any]:
     """A plan's map at a version (default the newest): lanes of stops and the edges between
     them. A stop linked to cards or sections carries a status resolved from the board, so a
