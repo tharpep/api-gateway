@@ -1,10 +1,13 @@
 import asyncio
 from datetime import timedelta
 
+import httpx
 import pytest
+from fastapi import HTTPException
 
-from app import alerts
+from app import alerts, service_health
 from app.config import settings
+from app.notices import Kind
 
 GB = 1024**3
 POOL_KEY = "storage:local-lvm"
@@ -97,3 +100,62 @@ def test_a_pool_that_dipped_between_the_rearm_line_and_its_line_does_not_alert_e
     check(pool(OVER_BOTH_LINES))
 
     assert len(pushed) == 1
+
+
+@pytest.fixture
+def pushover(monkeypatch):
+    """What reached the phone, and the errors the next sends raise."""
+    sent: list[str] = []
+    errors: list[Exception] = []
+
+    async def fake_send(_kind, title, _message, _refs=None):
+        if errors:
+            raise errors.pop(0)
+        sent.append(title)
+
+    monkeypatch.setattr(alerts, "send_notice", fake_send)
+    monkeypatch.setattr(alerts, "_unsent", type(alerts._unsent)(maxlen=alerts._unsent.maxlen))
+    monkeypatch.setattr(alerts, "_disk_alerted_at", {})
+    return sent, errors
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ConnectError("down"), HTTPException(500, "down"), HTTPException(429, "slow down")],
+)
+def test_a_disk_alert_that_fails_goes_out_once_on_the_next_cycle(pushover, monkeypatch, error):
+    async def no_deploys():
+        return None
+
+    async def proxmox_storages(*_args):
+        return pool(OVER_BOTH_LINES)
+
+    monkeypatch.setattr(alerts, "deploys", no_deploys)
+    monkeypatch.setattr(alerts.homelab, "_pve", proxmox_storages)
+    sent, errors = pushover
+    errors.append(error)
+    asyncio.run(service_health._run_alerts([], None))
+    assert sent == []
+
+    asyncio.run(service_health._run_alerts([], None))
+    asyncio.run(service_health._run_alerts([], None))
+    assert sent == ["Disk space low"]
+
+
+def test_waiting_alerts_go_out_in_order(pushover):
+    sent, errors = pushover
+    errors += [httpx.ConnectError("down"), httpx.ConnectError("down")]
+    asyncio.run(alerts._push(Kind.SERVICE_DOWN, "Down: Sazed", "timeout"))
+    asyncio.run(alerts._push(Kind.RECOVERED, "Recovered: Sazed", "back"))
+    assert sent == []
+
+    asyncio.run(alerts.send_unsent())
+    assert sent == ["Down: Sazed", "Recovered: Sazed"]
+
+
+def test_a_rejected_alert_does_not_hold_up_the_next_one(pushover):
+    sent, errors = pushover
+    errors.append(HTTPException(400, "bad title"))
+    asyncio.run(alerts._push(Kind.SERVICE_DOWN, "Rejected", "x"))
+    asyncio.run(alerts._push(Kind.SERVICE_DOWN, "Down: Sazed", "timeout"))
+    assert sent == ["Down: Sazed"]

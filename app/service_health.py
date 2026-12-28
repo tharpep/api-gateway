@@ -284,6 +284,7 @@ async def poll_once() -> None:
 
 async def _run_alerts(transitions: list, container_rows: list[dict] | None) -> None:
     """Alerts never break the poll cycle; each step logs and moves on."""
+    await alerts.send_unsent()
     if transitions:
         try:
             # Mute and maintenance live in Postgres; if it's down, get_states() returns None
