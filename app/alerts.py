@@ -67,6 +67,8 @@ _unsent: deque[tuple[Kind, str, str, dict[str, str] | None]] = deque(maxlen=50)
 async def _push(kind: Kind, title: str, message: str, refs: dict[str, str] | None = None) -> None:
     if not settings.alerts_enabled:
         return
+    if len(_unsent) == _unsent.maxlen:
+        logger.error("Too many alerts waiting; dropped the oldest: %s", _unsent[0][1])
     _unsent.append((kind, title, message, refs))
     await send_unsent()
 
