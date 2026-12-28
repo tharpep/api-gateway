@@ -357,7 +357,48 @@ DISPATCH_PLANS = [
     {"plan": "run-40", "updated_at": "2026-12-01T10:00:00+00:00", "tasks_total": 40},
 ]
 
+PLAN_MAP = {
+    "slug": "parser",
+    "version": 3,
+    "map": {
+        "lanes": [{"id": "build", "name": "Build", "sub": "one PR each"}],
+        "stops": [
+            {
+                "id": "s1",
+                "lane": "build",
+                "title": "1. Write it",
+                "links": ["section:s1"],
+                "resolved": {
+                    "status": "in_flight",
+                    "progress": {"done": 0, "total": 1},
+                    "by_hand": False,
+                    "cards": [{"id": "item:1", "title": "Write the parser", "stage": "doing"}],
+                },
+            },
+            {
+                "id": "s2",
+                "lane": "build",
+                "title": "2. Ship it",
+                "status": "next",
+                "links": ["section:gone"],
+                "owner": "an extra field, stored as written",
+                "resolved": {
+                    "status": "next",
+                    "progress": {"done": 0, "total": 0},
+                    "by_hand": True,
+                    "cards": [],
+                    "note": "no cards yet",
+                },
+            },
+        ],
+        "edges": [{"from": "s1", "to": "s2"}],
+        "problems": [{"stop": "s2", "link": "section:gone"}],
+    },
+}
+
 SAZED = {
+    "/board/plans/parser/map": PLAN_MAP,
+    "/board/plans/unmapped/map": {"slug": "unmapped", "version": 1, "map": None},
     "/dispatch/plans": DISPATCH_PLANS,
     **{f"/dispatch/plans/run-{n}": _dispatch_plan(f"run-{n}", n) for n in (2, 12, 40)},
     "/board/command": EMPTY_COMMAND,
@@ -466,6 +507,7 @@ SAMPLES = {
     "board_project": [{"slug": "parser"}, {"slug": "parser", "detail": "full"}],
     "board_command": [{}],
     "dispatch_status": [{"plan": "run-2"}, {"plan": "run-12"}, {"plan": "run-40"}, {}],
+    "plan_map": [{"slug": "parser"}, {"slug": "unmapped"}],
     "board_card": [{"card_id": f"item:{CARD_UUID}"}, {"card_id": f"job:{JOB_UUID}"}],
 }
 

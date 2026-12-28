@@ -381,11 +381,10 @@ def test_plan_map_patch_takes_ops_reason_and_a_version_and_an_optional_agent():
     assert set(schema["properties"]) == {"slug", "ops", "reason", "expected_version", "agent"}
 
 
-def test_plan_map_is_data_only_with_no_card_meta():
-    """A card tool needs a sample and a schema in card_schemas.json; the map tools take neither."""
+def test_reading_a_plan_map_draws_its_card_and_patching_one_does_not():
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
-    for name in ("plan_map", "plan_map_patch"):
-        assert "ui" not in (tools[name].meta or {}), name
+    assert tools["plan_map"].meta["ui"]["resourceUri"] == "ui://sazed/PlanMapWidget.html"
+    assert "ui" not in (tools["plan_map_patch"].meta or {})
 
 
 @pytest.mark.parametrize(
