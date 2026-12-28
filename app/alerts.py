@@ -14,16 +14,21 @@ No LLM involved: these fire on facts the poller already has.
 The whole homelab being down can't be reported from inside it; that needs an outside dead-man's
 switch (e.g. healthchecks.io pinged by the poller), which is not set up.
 
+An alert Pushover can't take right now (unreachable, 429 or 5xx) waits in memory and goes out on
+a later cycle, in order. One Pushover rejects outright is logged and dropped.
+
 Dedupe state is in memory. Outage state survives restarts via service_state (the poller seeds
 from it); disk and deploy state don't, so a gateway restart can repeat a still-true disk alert
 once, and deploy failures are only reported for runs that finish after the process started.
 """
 
 import logging
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from fastapi import HTTPException
 
 from app import activity
@@ -56,17 +61,33 @@ _started_at = datetime.now(UTC)
 _disk_alerted_at: dict[str, datetime] = {}
 _deploys_alerted: set[int] = set()
 _last_deploy_check: datetime | None = None
+_unsent: deque[tuple[Kind, str, str, dict[str, str] | None]] = deque(maxlen=50)
 
 
 async def _push(kind: Kind, title: str, message: str, refs: dict[str, str] | None = None) -> None:
     if not settings.alerts_enabled:
         return
-    try:
-        await send_notice(kind, title, message, refs)
-    except HTTPException as e:
-        logger.warning("Alert not delivered (%s): %s", e.detail, title)
-    except Exception:
-        logger.warning("Alert not delivered: %s", title, exc_info=True)
+    _unsent.append((kind, title, message, refs))
+    await send_unsent()
+
+
+async def send_unsent() -> None:
+    """Send waiting alerts oldest first, stopping at one that should be tried again later."""
+    while _unsent:
+        kind, title, message, refs = _unsent[0]
+        try:
+            await send_notice(kind, title, message, refs)
+        except HTTPException as e:
+            if e.status_code == 429 or e.status_code >= 500:
+                logger.warning("Alert waits for the next cycle (%s): %s", e.detail, title)
+                return
+            logger.warning("Alert not delivered (%s): %s", e.detail, title)
+        except httpx.HTTPError:
+            logger.warning("Alert waits for the next cycle: %s", title, exc_info=True)
+            return
+        except Exception:
+            logger.warning("Alert not delivered: %s", title, exc_info=True)
+        _unsent.popleft()
 
 
 def _quiet(service_id: str, states: dict[str, dict[str, Any]] | None, now: datetime) -> bool:
