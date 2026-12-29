@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -13,8 +14,10 @@ from app.config import settings
 from app.http_client import get_client
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _TIMEOUT = 20.0
+_MEANING_TIMEOUT = 8.0
 ATTACHMENT_PATH = (
     r"^(attachments/\d{4}-\d{2}/[A-Za-z0-9-]{8,64}-(10|[1-9])\.(webp|jpg|png)"
     r"|links/[0-9a-f]{20}\.webp)$"
@@ -138,6 +141,34 @@ async def capture(body: CaptureBody):
     return await _call("capture", settings.vault_capture_key, args)
 
 
+class NearNote(BaseModel):
+    path: str
+    line: str
+    from_page: bool
+
+
+class NearNotes(BaseModel):
+    notes: list[NearNote]
+
+
+async def _close_in_meaning(query: str, topic: str) -> list[dict[str, Any]] | None:
+    """Ask the KB service for notes close in meaning; None when it cannot say."""
+    if not settings.kb_service_url:
+        return None
+    try:
+        r = await get_client().post(
+            f"{settings.kb_service_url.rstrip('/')}/v1/kb/notes/search",
+            json={"query": query, "topic": topic},
+            headers={"X-API-Key": settings.kb_service_key} if settings.kb_service_key else {},
+            timeout=_MEANING_TIMEOUT,
+        )
+        r.raise_for_status()
+        return NearNotes.model_validate(r.json()).model_dump()["notes"]
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Notes search by meaning was skipped: %s", type(exc).__name__)
+        return None
+
+
 @router.get("/notes")
 async def notes(
     folder: list[Literal["inbox", "notes", "claude"]] = Query(default=[]),
@@ -147,8 +178,9 @@ async def notes(
     topic: str = Query(default="", max_length=40),
     pinned: bool = Query(default=False),
     full: bool = Query(default=False),
+    meaning: bool = Query(default=False),
 ):
-    """List notes, filtered by folder, text, topic and pin."""
+    """List notes, filtered by folder, text, topic and pin; `meaning` also finds other wordings."""
     body: dict[str, Any] = {"folders": folder, "query": q, "limit": limit, "offset": offset}
     if topic:
         body["topic"] = topic
@@ -156,6 +188,10 @@ async def notes(
         body["pinned"] = True
     if full:
         body["full"] = True
+    if meaning and q.strip() and folder != ["claude"]:
+        near = await _close_in_meaning(q.strip(), topic)
+        if near is not None:
+            body["near"] = near
     return await _call("notes", settings.vault_api_key, body)
 
 
