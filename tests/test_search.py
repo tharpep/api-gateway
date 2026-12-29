@@ -6,6 +6,7 @@ import json
 import logging
 from collections import deque
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -651,11 +652,16 @@ def test_a_page_cut_while_loading_says_so(monkeypatch, site):
 
 def test_a_page_too_slow_to_parse_says_so(monkeypatch, site):
     clock = iter([0.0, 0.0])
-    monkeypatch.setattr(page_opener.time, "monotonic", lambda: next(clock, 60.0))
-    site.answer = page(WORDS * 400)
+    slow = SimpleNamespace(monotonic=lambda: next(clock, 60.0))
+    monkeypatch.setattr(page_opener, "time", slow)
+    site.answer = page(WORDS + "<i></i>" * 10_000 + "The end.")
     out = read()
-    assert (out["copy"], out["truncated"]) == ("live", True)
-    assert len(out["text"]) < mcp_server._PAGE_CHARS * 2
+    assert (out["copy"], out["text"], out["truncated"]) == ("live", WORDS.strip(), True)
+
+
+def test_a_text_file_loses_its_null_characters(site):
+    site.answer = says(content=f"a\0b {WORDS}".encode(), headers={"content-type": "text/plain"})
+    assert read()["text"] == f"ab {WORDS}"
 
 
 def test_an_image_past_a_sign_in_never_goes_to_tavily(upstreams, site):
