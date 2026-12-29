@@ -713,6 +713,13 @@ def test_a_page_past_a_sign_in_never_goes_to_tavily(upstreams, site):
     assert (read()["text"], upstreams.requests) == ("Hi.", [])
 
 
+def test_a_page_cut_at_a_line_break_still_says_so(site):
+    limit = mcp_server._PAGE_CHARS
+    site.answer = page("a" * limit + "<br>" + "b" * 50)
+    out = read()
+    assert (out["text"], out["truncated"]) == ("a" * limit, True)
+
+
 def test_a_long_live_page_is_cut_and_says_so(site):
     site.answer = page("0123456789 " * 5_000)
     out = read()

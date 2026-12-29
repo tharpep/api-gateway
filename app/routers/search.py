@@ -292,7 +292,7 @@ async def read(url: str, most: int) -> dict:
     url = url.strip()
     await _require_public(url)
     try:
-        page = await page_opener.open_page(url, want_picture=False, most=most + 1)
+        page = await page_opener.open_page(url, want_picture=False, most=most + 2)
     except Exception as exc:
         logger.exception("A page could not be read")
         raise HTTPException(502, "The page could not be read") from exc
