@@ -32,6 +32,7 @@ from app.routers import (
     homelab,
     journal,
     kb,
+    links,
     multi_search,
     notify,
     places,
@@ -131,6 +132,9 @@ app.include_router(
 )
 app.include_router(
     search.router, prefix="/search", tags=["search"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    links.router, prefix="/links", tags=["links"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     webhooks.router, prefix="/webhooks", tags=["webhooks"], dependencies=[Depends(verify_api_key)]

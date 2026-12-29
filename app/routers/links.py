@@ -1,0 +1,64 @@
+"""Says what a web address is, for links saved in notes."""
+
+import base64
+import logging
+import re
+from typing import Any
+from urllib.parse import urldefrag
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from app import page_opener
+from app.config import settings
+from app.page_opener import Page
+from app.routers import search
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_MARKS = re.compile(r"^\s*(#{1,6}\s+|>\s+)|\*\*|__|`", re.MULTILINE)
+
+
+class OpenBody(BaseModel):
+    url: str = Field(min_length=8, max_length=2000, pattern=r"^https?://\S+$")
+    picture: bool = True
+
+
+async def _ask_reader(url: str) -> Page | None:
+    """The page as the search service's reader sees it, for one that blocks robots."""
+    if not settings.tavily_api_key:
+        return None
+    try:
+        body = await search.extract(urldefrag(url).url)
+        found = (body.get("results") or [{}])[0]
+    except Exception:
+        logger.info("The page reader failed", exc_info=True)
+        return None
+    title = page_opener.tidy_title(found.get("title") or "", url)
+    text = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", found.get("raw_content") or ""))
+    words = page_opener.tidy_words(_MD_MARKS.sub("", text))
+    if not title or page_opener.looks_blocked(title, "", words, url):
+        return None
+    return Page("ok", title=title, words=words)
+
+
+@router.post("/open")
+async def open_link(body: OpenBody) -> dict[str, Any]:
+    """Open an address: `state` is ok, missing, blocked or not_allowed; only ok says more."""
+    try:
+        page = await page_opener.open_page(body.url, body.picture)
+    except Exception as exc:
+        logger.exception("A page could not be read")
+        raise HTTPException(502, "The page could not be read") from exc
+    if page.state == "blocked" and page.may_ask_reader:
+        page = await _ask_reader(body.url) or page
+    return {
+        "state": page.state,
+        "title": page.title,
+        "line": page.line,
+        "words": page.words,
+        "picture": base64.b64encode(page.picture).decode() if page.picture else None,
+    }

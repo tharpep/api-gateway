@@ -813,3 +813,36 @@ def test_unfile_accepts_the_limits(http, sazed_key):
     http.use(ok({"path": "inbox/a.md"}))
     body = {"path": "x" * 300, "version": "v" * 64}
     assert http.post("/vault/unfile", json=body).status_code == 200
+
+
+def test_due_links_are_read_with_the_read_key(http):
+    fake = http.use(ok({"links": [{"url": "https://a.example/"}]}))
+    assert http.get("/vault/links/due?limit=3").json() == {"links": [{"url": "https://a.example/"}]}
+    url, kwargs = fake.calls[0]
+    assert (url, kwargs["json"]) == (f"{URL}/v1/links_due", {"limit": 3})
+    assert kwargs["headers"] == {"X-Vault-Key": "read-key"}
+
+
+def test_a_link_is_kept_with_sazeds_key(http, monkeypatch):
+    monkeypatch.setattr(settings, "vault_sazed_key", "sazed-key")
+    fake = http.use(ok({"state": "ok"}))
+    body = {"url": "https://a.example/", "state": "ok", "title": "T"}
+    assert http.post("/vault/links", json=body).status_code == 200
+    url, kwargs = fake.calls[0]
+    assert url == f"{URL}/v1/put_link"
+    assert kwargs["json"] == {**body, "line": "", "words": ""}
+    assert kwargs["headers"] == {"X-Vault-Key": "sazed-key"}
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        ("links/0123456789abcdef0123.webp", 200),
+        ("links/0123456789abcdef0123.json", 422),
+        ("links/../attachments/x.webp", 422),
+    ],
+)
+def test_a_link_picture_is_served_like_an_attachment(http, path, status):
+    data = base64.b64encode(b"img").decode()
+    http.use(ok({"type": "image/webp", "data": data}))
+    assert http.get("/vault/attachment", params={"path": path}).status_code == status

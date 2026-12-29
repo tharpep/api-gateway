@@ -15,7 +15,10 @@ from app.http_client import get_client
 router = APIRouter()
 
 _TIMEOUT = 20.0
-ATTACHMENT_PATH = r"^attachments/\d{4}-\d{2}/[A-Za-z0-9-]{8,64}-(10|[1-9])\.(webp|jpg|png)$"
+ATTACHMENT_PATH = (
+    r"^(attachments/\d{4}-\d{2}/[A-Za-z0-9-]{8,64}-(10|[1-9])\.(webp|jpg|png)"
+    r"|links/[0-9a-f]{20}\.webp)$"
+)
 # The notes service's THUMB_WIDTHS: the cover and the small thumbnail on a note card.
 CARD_WIDTHS = (180, 1080)
 
@@ -72,6 +75,15 @@ class MergeBody(BaseModel):
     versions: list[NoteVersion] = Field(min_length=2, max_length=200)
     title: str = Field(min_length=1, max_length=120)
     keep_originals: StrictBool = False
+
+
+class LinkBody(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    state: Literal["ok", "missing", "blocked", "not_allowed"]
+    title: str = Field(default="", max_length=300)
+    line: str = Field(default="", max_length=500)
+    words: str = Field(default="", max_length=20_000)
+    picture: str | None = Field(default=None, max_length=7_000_000)
 
 
 class UnmergeBody(BaseModel):
@@ -168,6 +180,19 @@ async def unfile(body: UnfileBody):
     if not settings.vault_sazed_key:
         raise HTTPException(503, "Sazed's vault key not configured")
     return await _call("unfile", settings.vault_sazed_key, body.model_dump())
+
+
+@router.get("/links/due")
+async def links_due(limit: int = Query(default=5, ge=1, le=50)):
+    """List the saved links that need opening, never-opened ones first."""
+    return await _call("links_due", settings.vault_api_key, {"limit": limit})
+
+
+@router.post("/links")
+async def put_link(body: LinkBody):
+    """Keep what opening a saved link found (Sazed's route)."""
+    key = settings.vault_sazed_key or settings.vault_api_key
+    return await _call("put_link", key, body.model_dump(exclude_none=True))
 
 
 @router.post("/move")

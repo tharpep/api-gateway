@@ -54,13 +54,17 @@ async def web_search(body: WebSearchRequest):
 @router.post("/web/fetch")
 async def fetch_url(body: FetchUrlRequest):
     """Fetch and extract the readable text content from a specific URL via Tavily."""
+    return await extract(body.url)
+
+
+async def extract(url: str) -> dict:
     api_key = _require_key()
 
     response = await get_client().post(
         f"{TAVILY_API}/extract",
         json={
             "api_key": api_key,
-            "urls": [body.url],
+            "urls": [url],
         },
         timeout=30.0,
     )
