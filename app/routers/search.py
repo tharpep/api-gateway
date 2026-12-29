@@ -92,7 +92,7 @@ class FindRequest(BaseModel):
                 page_opener.public_name(host)
             except (ValueError, page_opener.NotAllowed):
                 raise ValueError(f"not a public site: {site}") from None
-            if any(char in site for char in " ,\\"):
+            if any(char in site for char in " ,;@%\\"):
                 raise ValueError(f"not one site: {site}")
         return sites or None
 
