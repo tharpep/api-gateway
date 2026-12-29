@@ -103,6 +103,116 @@ def test_notes_posts_notes_verb_with_read_key(http):
     assert kwargs["timeout"] == 20.0
 
 
+KB = "http://kb.test"
+NEAR = {"path": "notes/a.md", "line": "a backpack", "from_page": True}
+
+
+class TwoServices:
+    """Answers the KB service's calls with one response and the notes service's with another."""
+
+    def __init__(self, near):
+        self.near = near
+        self.asked = []
+        self.listed = []
+
+    async def post(self, url, **kwargs):
+        if not url.startswith(KB):
+            self.listed.append(kwargs["json"])
+            return ok({"notes": [], "total": 0})
+        self.asked.append((url, kwargs))
+        if isinstance(self.near, Exception):
+            raise self.near
+        self.near.request = httpx.Request("POST", url)
+        return self.near
+
+
+@pytest.fixture
+def two(http, monkeypatch):
+    monkeypatch.setattr(settings, "kb_service_url", KB)
+    monkeypatch.setattr(settings, "kb_service_key", "kb-key")
+
+    def use(near):
+        fake = TwoServices(near)
+        monkeypatch.setattr(vault, "get_client", lambda: fake)
+        return fake
+
+    return use
+
+
+def test_notes_close_in_meaning_are_passed_to_the_notes_service(http, two):
+    """The KB service is asked with its own key, and its score stays out of the listing."""
+    fake = two(httpx.Response(200, json={"notes": [NEAR | {"score": 0.5}]}))
+    params = {"q": " luggage ", "meaning": "true", "topic": "Trips", "folder": ["inbox", "notes"]}
+    assert http.get("/vault/notes", params=params).status_code == 200
+    url, kwargs = fake.asked[0]
+    assert url == f"{KB}/v1/kb/notes/search"
+    assert kwargs["json"] == {"query": "luggage", "topic": "Trips"}
+    assert kwargs["headers"] == {"X-API-Key": "kb-key"}
+    assert fake.listed[0]["near"] == [NEAR]
+
+
+@pytest.mark.parametrize(
+    "near",
+    [
+        httpx.Response(200, json={"unexpected": 1}),
+        httpx.Response(200, text="not json"),
+        httpx.Response(502, json={"detail": "Search by meaning failed"}),
+        httpx.Response(503, json={"detail": "Search by meaning is off"}),
+        httpx.Response(404),
+        httpx.ConnectError("down"),
+        httpx.ReadTimeout("slow"),
+    ],
+)
+def test_a_search_answers_by_words_when_meaning_fails(http, two, near):
+    """Whatever the KB service does, the notes service still gets the plain search."""
+    fake = two(near)
+    assert http.get("/vault/notes", params={"q": "bag", "meaning": "true"}).status_code == 200
+    assert len(fake.asked) == 1
+    assert "near" not in fake.listed[0]
+
+
+def test_a_notes_service_that_refuses_near_is_asked_again_by_words(http, two, monkeypatch):
+    """A notes service from before `near` answers 400, and the search still works."""
+    fake = two(httpx.Response(200, json={"notes": [NEAR]}))
+    real = fake.post
+
+    async def post(url, **kwargs):
+        answer = await real(url, **kwargs)
+        return httpx.Response(400, json={"error": "near"}) if "near" in kwargs["json"] else answer
+
+    monkeypatch.setattr(fake, "post", post)
+    r = http.get("/vault/notes", params={"q": "bag", "meaning": "true"})
+    assert r.json() == {"notes": [], "total": 0}
+    assert ["near" in body for body in fake.listed] == [True, False]
+
+
+def test_the_notes_service_is_told_when_nothing_is_close(http, two):
+    """An empty answer is passed on, so the notes service can leave out its near misses."""
+    fake = two(httpx.Response(200, json={"notes": []}))
+    assert http.get("/vault/notes", params={"q": "bag", "meaning": "true"}).status_code == 200
+    assert fake.listed[0]["near"] == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"q": "bag"}, {"meaning": "true"}, {"q": " ", "meaning": "true"}]
+    + [{"q": "bag", "meaning": "true", "folder": "claude"}],
+)
+def test_the_kb_service_is_asked_only_for_a_search_of_the_users_notes(http, two, params):
+    """A plain search, a listing and a search of the agents' notes send no words out."""
+    fake = two(httpx.Response(200, json={"notes": [NEAR]}))
+    assert http.get("/vault/notes", params=params).status_code == 200
+    assert fake.asked == []
+
+
+def test_meaning_is_skipped_without_a_kb_service(http, two, monkeypatch):
+    """With no KB service configured the search is by words."""
+    fake = two(httpx.Response(200, json={"notes": [NEAR]}))
+    monkeypatch.setattr(settings, "kb_service_url", "")
+    assert http.get("/vault/notes", params={"q": "bag", "meaning": "true"}).status_code == 200
+    assert fake.asked == [] and "near" not in fake.listed[0]
+
+
 def test_notes_defaults(http):
     """Without a query string the service gets no folders, an empty query, limit 50, offset 0."""
     fake = http.use(ok({"notes": [], "total": 0}))
