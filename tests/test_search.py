@@ -650,10 +650,26 @@ def test_a_page_cut_while_loading_says_so(monkeypatch, site):
 
 
 def test_a_page_too_slow_to_parse_says_so(monkeypatch, site):
-    monkeypatch.setattr(page_opener, "READ_SECONDS", 0)
-    monkeypatch.setattr(page_opener.time, "monotonic", iter(range(1_000)).__next__)
-    site.answer = page(WORDS * 40)
-    assert page_opener._parsed(site.answer(None).content, "text/html", 9)[2] is False
+    clock = iter([0.0, 0.0])
+    monkeypatch.setattr(page_opener.time, "monotonic", lambda: next(clock, 60.0))
+    site.answer = page(WORDS * 400)
+    out = read()
+    assert (out["copy"], out["truncated"]) == ("live", True)
+    assert len(out["text"]) < mcp_server._PAGE_CHARS * 2
+
+
+def test_an_image_past_a_sign_in_never_goes_to_tavily(upstreams, site):
+    hops = iter(["https://login.example.org/", "https://pages.example.org/me.png"])
+
+    def answer(request):
+        if place := next(hops, None):
+            return says(302, headers={"location": place})(request)
+        return says(content=b"\x89PNG", headers={"content-type": "image/png"})(request)
+
+    site.answer = answer
+    with pytest.raises(ToolError, match="no readable text"):
+        read()
+    assert upstreams.requests == []
 
 
 def test_a_fault_while_opening_is_a_tool_error(monkeypatch, upstreams):

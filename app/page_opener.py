@@ -429,14 +429,15 @@ async def _read(
         return Page("blocked", may_ask_reader=False)
     final = str(response.url)
     kind = response.headers.get("content-type", "").lower()
+    may_ask = not _passed_sign_in(hops)
     failed = response.status_code >= 400
     if kind.startswith("image/") and not failed:
         shown = whole and want_picture and body.startswith(_IMAGE_STARTS)
-        return Page("ok", title=_file_name(final), picture=body if shown else None)
+        picture = body if shown else None
+        return Page("ok", _file_name(final), picture=picture, may_ask_reader=may_ask)
     looks_html = body.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
-    may_ask = not _passed_sign_in(hops)
     if "html" not in kind and not looks_html and not failed:
-        words = _decoded(body, kind)[:most] if _PLAIN.match(kind) else ""
+        words = _decoded(body, kind).replace("\0", "")[:most] if _PLAIN.match(kind) else ""
         return Page("ok", _file_name(final), words=words, whole=whole, may_ask_reader=may_ask)
 
     reader, words, done = await asyncio.to_thread(_parsed, body, kind, most)
