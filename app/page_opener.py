@@ -353,6 +353,15 @@ def _sent_to_sign_in(hops: list[str]) -> bool:
     return found == [False, True]
 
 
+def _passed_sign_in(hops: list[str]) -> bool:
+    """Whether any redirect went to a sign-in address, for a page that never opened."""
+    first = urlsplit(hops[0]).netloc if hops else ""
+    later = [urlsplit(hop) for hop in hops[1:]]
+    return _sent_to_sign_in(hops) or any(
+        at.netloc != first and _SIGN_IN_PLACE.search(f"//{at.netloc}{at.path}") for at in later
+    )
+
+
 async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str]) -> Page:
     async with asyncio.timeout(OPEN_SECONDS):
         response, body, whole = await _get(client, url, PAGE_BYTES, hops)
@@ -374,7 +383,7 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
     meta = reader.meta
     site = meta.get("og:site_name", "")
     title = tidy_title(meta.get("og:title") or reader.title, final, site)
-    sent = _sent_to_sign_in(hops) and (failed or len(words) < WALL_WORDS)
+    sent = _passed_sign_in(hops) if failed else _sent_to_sign_in(hops) and len(words) < WALL_WORDS
     if sent or names_sign_in(title, words):
         return Page("blocked", may_ask_reader=False)
     described = ("og:description", "description", "twitter:description")
@@ -407,4 +416,4 @@ async def open_page(
         except NoSuchSite:
             return Page("missing")
         except _TROUBLE:
-            return Page("blocked", may_ask_reader=not _sent_to_sign_in(hops))
+            return Page("blocked", may_ask_reader=not _passed_sign_in(hops))

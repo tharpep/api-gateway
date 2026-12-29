@@ -2,6 +2,7 @@ import base64
 import gzip
 import socket
 import time
+from itertools import pairwise
 
 import httpx
 import pytest
@@ -186,6 +187,22 @@ async def test_a_settled_answer_needs_no_body(status, state):
 async def test_a_sign_in_that_never_answers_is_not_for_the_reader():
     moved = httpx.Response(302, headers={"location": "https://login.example/x"})
     page = await opened(moved, more={"https://login.example/x": httpx.ReadTimeout("slow")})
+    assert (page.state, page.may_ask_reader) == ("blocked", False)
+
+
+@pytest.mark.parametrize(
+    "hops",
+    [
+        ["https://docs.example/private", "https://login.example/x", "https://check.example/y"],
+        ["https://docs.example/auth/private", "https://login.example/x"],
+    ],
+)
+async def test_a_failed_page_behind_a_sign_in_is_not_for_the_reader(hops):
+    pages = {
+        here: httpx.Response(302, headers={"location": there}) for here, there in pairwise(hops)
+    }
+    pages[hops[-1]] = html("<title>No</title>", status=403)
+    page = await open_page(hops[0], transport=site(pages))
     assert (page.state, page.may_ask_reader) == ("blocked", False)
 
 
