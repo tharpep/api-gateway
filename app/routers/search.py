@@ -22,6 +22,7 @@ USER_AGENT = "api-gateway"
 SNIPPET_CHARS = 300
 MAX_RESULTS = 20
 MAX_SITES = 300
+NEWS_READ = 25
 
 DOCS_SITES = (
     "fastapi.tiangolo.com",
@@ -86,6 +87,14 @@ class FindRequest(BaseModel):
         return [site.strip() for site in value or [] if site.strip()] or None
 
 
+def _said(response: httpx.Response) -> str:
+    """The start of an upstream's error, without our key when it repeats the request."""
+    text = response.text
+    if settings.tavily_api_key:
+        text = text.replace(settings.tavily_api_key, "[key]")
+    return text[:300]
+
+
 async def _upstream(source: str, method: str, url: str, **kwargs) -> dict:
     """An upstream's answer with its list of results, or a 502 or 504 that names it."""
     try:
@@ -95,7 +104,7 @@ async def _upstream(source: str, method: str, url: str, **kwargs) -> dict:
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"{source} could not be reached: {type(exc).__name__}") from None
     if response.status_code != 200:
-        said = response.text[:300]
+        said = _said(response)
         raise HTTPException(502, f"{source} API error {response.status_code}: {said}")
     try:
         body = response.json()
@@ -170,7 +179,7 @@ async def _tavily(body: FindRequest, sites: list[str] | None) -> list[dict]:
 async def _news(body: FindRequest) -> tuple[list[dict], str | None]:
     """News results, and a note naming any source that did not answer."""
     found = await aggregate_search(
-        AggregateSearchRequest(query=body.query, max_results=body.max_results, since=body.since)
+        AggregateSearchRequest(query=body.query, max_results=NEWS_READ, since=body.since)
     )
     failed = found.failed_sources
     missed = ", ".join(f"{name} ({why})" for name, why in sorted(failed.items()))
@@ -179,7 +188,7 @@ async def _news(body: FindRequest) -> tuple[list[dict], str | None]:
         raise HTTPException(status, f"News search failed: {missed} did not answer")
     results = [
         _result(r.title, r.url, r.content_snippet, r.timestamp, r.source_platform)
-        for r in found.results
+        for r in found.results[: body.max_results]
     ]
     return results, f"Did not answer: {missed}." if failed else None
 
@@ -232,7 +241,7 @@ async def web_search(body: WebSearchRequest):
     )
 
     if response.status_code != 200:
-        raise HTTPException(502, f"Tavily API error: {response.text}")
+        raise HTTPException(502, f"Tavily API error: {_said(response)}")
 
     return response.json()
 

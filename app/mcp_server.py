@@ -52,7 +52,7 @@ mcp = FastMCP(
         "journal_* log and read Pryce's contributions journal (career or personal). kb_* search "
         "and add to his knowledge base. tasks_* read and add Google Tasks. find_sources finds "
         "research papers, official documentation, news or web pages; read_page opens one. "
-        "atlas_search:check Atlas for an existing tool, starter or reference before building "
+        "atlas_search: check Atlas for an existing tool, starter or reference before building "
         "or choosing one. "
         "board_command shows what is waiting on Pryce and what is running. "
         "Board rules: before work, find its project and step with board_projects and "

@@ -58,9 +58,9 @@ def _trim(text: str | None, max_len: int = 500) -> str:
 
 
 def _to_iso(value: str | float | int | None) -> str:
-    """Convert various timestamp formats to ISO 8601."""
+    """Convert various timestamp formats to ISO 8601; empty when there is none to read."""
     if value is None:
-        return datetime.now(UTC).isoformat()
+        return ""
     if isinstance(value, int | float):
         return datetime.fromtimestamp(float(value), tz=UTC).isoformat()
     v = str(value).strip()
@@ -74,7 +74,7 @@ def _to_iso(value: str | float | int | None) -> str:
         return datetime.fromisoformat(v.replace("Z", "+00:00")).isoformat()
     except Exception:
         pass
-    return datetime.now(UTC).isoformat()
+    return ""
 
 
 def _since_ts(since: str | None) -> datetime | None:
