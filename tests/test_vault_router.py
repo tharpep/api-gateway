@@ -171,6 +171,21 @@ def test_a_search_answers_by_words_when_meaning_fails(http, two, near):
     assert "near" not in fake.listed[0]
 
 
+def test_a_notes_service_that_refuses_near_is_asked_again_by_words(http, two, monkeypatch):
+    """A notes service from before `near` answers 400, and the search still works."""
+    fake = two(httpx.Response(200, json={"notes": [NEAR]}))
+    real = fake.post
+
+    async def post(url, **kwargs):
+        answer = await real(url, **kwargs)
+        return httpx.Response(400, json={"error": "near"}) if "near" in kwargs["json"] else answer
+
+    monkeypatch.setattr(fake, "post", post)
+    r = http.get("/vault/notes", params={"q": "bag", "meaning": "true"})
+    assert r.json() == {"notes": [], "total": 0}
+    assert ["near" in body for body in fake.listed] == [True, False]
+
+
 def test_the_notes_service_is_told_when_nothing_is_close(http, two):
     """An empty answer is passed on, so the notes service can leave out its near misses."""
     fake = two(httpx.Response(200, json={"notes": []}))

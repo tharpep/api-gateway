@@ -191,7 +191,12 @@ async def notes(
     if meaning and q.strip() and folder != ["claude"]:
         near = await _close_in_meaning(q.strip(), topic)
         if near is not None:
-            body["near"] = near
+            try:
+                return await _call("notes", settings.vault_api_key, body | {"near": near})
+            except HTTPException as exc:
+                if exc.status_code != 400:
+                    raise
+                logger.warning("The notes service refused notes close in meaning")
     return await _call("notes", settings.vault_api_key, body)
 
 
