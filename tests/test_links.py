@@ -1,5 +1,7 @@
 import base64
+import gzip
 import socket
+import time
 
 import httpx
 import pytest
@@ -29,6 +31,26 @@ def html(head="", body=WORDS, status=200, **headers):
     return httpx.Response(status, html=page, headers=headers)
 
 
+class Counted(httpx.AsyncByteStream):
+    """A body that counts what is read of it."""
+
+    def __init__(self, chunk, times):
+        self.chunk, self.times, self.read = chunk, times, 0
+
+    async def __aiter__(self):
+        for _ in range(self.times):
+            self.read += 1
+            yield self.chunk
+
+
+def unread(response):
+    """The response as it comes off the wire, its body not read yet."""
+    if not response.is_closed:
+        return response
+    body = Counted(response.content, 1)
+    return httpx.Response(response.status_code, headers=response.headers, stream=body)
+
+
 def site(pages):
     """A transport answering from {url: response or exception}; anything else is a 404."""
 
@@ -36,7 +58,7 @@ def site(pages):
         found = pages.get(str(request.url), httpx.Response(404))
         if isinstance(found, Exception):
             raise found
-        return found
+        return unread(found)
 
     return httpx.MockTransport(answer)
 
@@ -92,6 +114,10 @@ async def test_a_picture_that_cannot_be_used_never_costs_the_page(picture):
         (html("<title>Shop</title>", "Enable JavaScript"), "blocked", True),
         (html("", ""), "blocked", True),
         (html("<title>Log in • Shop</title>", "Password"), "blocked", False),
+        (html("<title>Acme Docs: Sign-in</title>"), "blocked", False),
+        (html("<title>Sign in</title>", status=403), "blocked", False),
+        (html("<title>Just a moment...</title>", status=403), "blocked", True),
+        (page_opener.NotLookedUp("x"), "blocked", False),
         (NotAllowed("x"), "not_allowed", False),
     ],
 )
@@ -117,6 +143,69 @@ async def test_a_page_that_never_ends_is_given_up(monkeypatch):
     page = await opened(httpx.Response(200, headers=kind, stream=Endless()))
     assert (page.state, page.title) == ("ok", "Long")
     assert len(page.words) in range(page_opener.WORDS_CHARS - 5, page_opener.WORDS_CHARS + 1)
+
+
+async def test_a_redirects_body_is_never_read():
+    body = Counted(b"x" * 1000, 10_000)
+    moved = httpx.Response(302, headers={"location": "/new"}, stream=body)
+    page = await opened(moved, more={"https://shop.example/new": html("<title>Comet</title>")})
+    assert (page.title, body.read) == ("Comet", 0)
+
+
+async def test_a_page_that_redirects_to_a_sign_in_is_not_for_the_reader():
+    moved = httpx.Response(302, headers={"location": "https://login.example/x"})
+    page = await opened(moved, more={"https://login.example/x": html("", "", status=403)})
+    assert (page.state, page.may_ask_reader) == ("blocked", False)
+
+
+async def test_a_zipped_page_is_read_and_a_zip_bomb_is_cut():
+    packed = {"content-type": "text/html", "content-encoding": "gzip"}
+    small = gzip.compress(b"<title>Comet</title>")
+    page = await opened(httpx.Response(200, headers=packed, stream=Counted(small, 1)))
+    assert page.title == "Comet"
+    bomb = Counted(gzip.compress(b"<title>Big</title>" + b" " * 300_000_000), 1)
+    started = time.monotonic()
+    body, whole = await page_opener._body(
+        httpx.Response(200, headers=packed, stream=bomb), page_opener.PAGE_BYTES
+    )
+    assert (len(body), whole) == (page_opener.PAGE_BYTES, False)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("encoding", ["gzip, gzip", "br", "deflate"])
+async def test_an_encoding_nobody_asked_for_is_refused(encoding):
+    head = {"content-type": "text/html", "content-encoding": encoding}
+    page = await opened(httpx.Response(200, headers=head, stream=Counted(b"x", 1)))
+    assert page.state == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("text/html; charset=punycode", b"x" * 900_000 + b"-" + b"a" * 900_000),
+        ("text/html", b"<nav>" * 200_000 + b"</p>" * 200_000),
+        ("text/html", b"<!--" * 400_000),
+        ("text/html", b"<a " * 600_000),
+        ("text/html", b"</a" * 600_000),
+        ("text/html", b"<![foo[" * 1000),
+    ],
+    ids=["codec", "nested", "comments", "tags", "ends", "markup"],
+)
+async def test_a_hostile_page_costs_a_few_seconds_at_most(kind, body):
+    started = time.monotonic()
+    await opened(httpx.Response(200, content=body, headers={"content-type": kind}))
+    assert time.monotonic() - started < page_opener.READ_SECONDS + 5
+
+
+async def test_a_page_in_another_charset_is_read():
+    body = "<title>コメット</title>".encode("shift_jis")
+    kind = {"content-type": "text/html; charset=Shift_JIS"}
+    assert (await opened(httpx.Response(200, content=body, headers=kind))).title == "コメット"
+
+
+async def test_a_picture_address_that_cannot_be_read_never_costs_the_page():
+    page = await opened(html('<title>Comet</title><meta property="og:image" content="//[bad">'))
+    assert (page.state, page.title, page.picture) == ("ok", "Comet", None)
 
 
 async def test_a_file_is_named_from_its_address():
@@ -149,7 +238,7 @@ def test_a_title_loses_only_its_sites_name(title, url, name, tidy):
     ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1",
      "100.100.100.100", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1",
      "fe80::1%eth0", "fd7a:115c:a1e0::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1",
-     "64:ff9b::a00:1", "2002:a00:1::1", "ff02::1"],
+     "64:ff9b::a00:1", "2002:a00:1::1", "ff02::1", "fec0::1"],
 )  # fmt: skip
 def test_private_addresses_are_not_public(address):
     assert not is_public(address)
@@ -178,7 +267,9 @@ def names(monkeypatch):
 
 
 async def through(answer, url):
-    return await open_page(url, transport=PublicOnly(httpx.MockTransport(answer)))
+    return await open_page(
+        url, transport=PublicOnly(httpx.MockTransport(lambda r: unread(answer(r))))
+    )
 
 
 async def test_the_checked_address_is_the_one_connected_to(names):
@@ -228,6 +319,21 @@ async def test_a_redirect_is_checked_like_the_first_address(names, target):
     assert (page.state, sent) == ("not_allowed", [PUBLIC])
 
 
+async def test_a_picture_at_a_private_address_is_never_fetched(names):
+    names["shop.example"], names["inside.example"] = [PUBLIC], ["10.0.0.1"]
+    sent = []
+
+    def answer(request):
+        sent.append(request.url.host)
+        head = (
+            '<title>Comet</title><meta property="og:image" content="http://inside.example/p.jpg">'
+        )
+        return html(head)
+
+    page = await through(answer, "https://shop.example/")
+    assert (page.title, page.picture, sent) == ("Comet", None, [PUBLIC])
+
+
 async def test_a_redirect_loop_ends(names):
     names["shop.example"] = [PUBLIC]
     loop = httpx.MockTransport(lambda r: httpx.Response(302, headers={"location": "/"}))
@@ -236,7 +342,7 @@ async def test_a_redirect_loop_ends(names):
 
 @pytest.mark.parametrize(
     ("errno", "raised"),
-    [(socket.EAI_NONAME, page_opener.NoSuchSite), (socket.EAI_AGAIN, httpx.ConnectError)],
+    [(socket.EAI_NONAME, page_opener.NoSuchSite), (socket.EAI_AGAIN, page_opener.NotLookedUp)],
 )
 async def test_only_an_unknown_name_is_a_missing_site(monkeypatch, errno, raised):
     async def fail(*args, **kwargs):
@@ -296,6 +402,12 @@ def test_a_blocked_page_is_read_by_the_reader(route):
     assert route.asked == ["https://a.example/x"]
 
 
+def test_reader_text_full_of_open_brackets_is_read_quickly(route):
+    started = time.monotonic()
+    route.use(Page("blocked"), {"title": "T", "raw_content": "![" * 1_000_000})
+    assert time.monotonic() - started < 5
+
+
 @pytest.mark.parametrize(
     "page",
     [Page("missing"), Page("not_allowed"), Page("blocked", may_ask_reader=False)],
@@ -316,6 +428,11 @@ def test_a_reader_that_fails_leaves_the_page_blocked(route, reader):
 @pytest.mark.parametrize("url", ["", "ftp://a.example/", "javascript:alert(1)", "https://a b"])
 def test_only_web_addresses_are_accepted(route, url):
     assert route.post("/links/open", json={"url": url}).status_code == 422
+
+
+def test_an_address_typed_with_a_capital_is_opened(route):
+    route.use(Page("ok", "T"))
+    assert route.post("/links/open", json={"url": "Https://a.example/"}).status_code == 200
 
 
 def test_the_route_needs_the_api_key(monkeypatch):

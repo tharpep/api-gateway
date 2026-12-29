@@ -2,8 +2,12 @@
 
 import asyncio
 import ipaddress
+import logging
 import re
 import socket
+import time
+import zlib
+from collections import Counter
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Literal
@@ -11,11 +15,14 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 State = Literal["ok", "missing", "blocked", "not_allowed"]
 
 OPEN_SECONDS = 15.0
 PICTURE_SECONDS = 8.0
-PAGE_BYTES = 3_000_000
+READ_SECONDS = 5.0
+PAGE_BYTES = 2_000_000
 PICTURE_BYTES = 5_000_000
 REDIRECTS = 5
 TITLE_CHARS = 200
@@ -28,7 +35,14 @@ _HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; LinkPreview/1.0)",
     "Accept": "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5",
     "Accept-Language": "en-US,en;q=0.8",
+    "Accept-Encoding": "gzip",
 }
+# Never decode with a codec outside this list: the page names it, and some run for minutes.
+_CHARSETS = re.compile(
+    r"utf-?(8|16)(le|be)?|us-ascii|iso-8859-\d+|latin-?1|windows-\d+|cp\d+"
+    r"|shift[_-]?jis|x-sjis|euc-(jp|kr)|gb(k|2312|18030)|big5(-hkscs)?|koi8-[ru]",
+    re.IGNORECASE,
+)
 _PORTS = {None, 80, 443}
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _WALL = re.compile(
@@ -38,7 +52,11 @@ _WALL = re.compile(
     r"|^(403|429|503)\b|^forbidden\b",
     re.IGNORECASE,
 )
-_SIGN_IN = re.compile(r"^(log|sign) ?in\b", re.IGNORECASE)
+_SIGN_IN = re.compile(r"(^|[|:\-–—·•]\s*)(log|sign)[ -]?in\b", re.IGNORECASE)
+_SIGN_IN_PLACE = re.compile(
+    r"^//(login|signin|accounts?|auth|sso|id)\.|/(login|log-in|signin|sign-in|sso|oauth2?|auth)(/|$)",
+    re.IGNORECASE,
+)
 _IMAGE_STARTS = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"RIFF", b"GIF8")
 
 
@@ -48,6 +66,22 @@ class NotAllowed(Exception):
 
 class NoSuchSite(Exception):
     """The address names a site that does not exist."""
+
+
+class NotLookedUp(Exception):
+    """The site's name could not be looked up, so nothing shows its address is public."""
+
+
+_TROUBLE = (
+    httpx.HTTPError,
+    httpx.InvalidURL,
+    zlib.error,
+    NotAllowed,
+    NoSuchSite,
+    NotLookedUp,
+    TimeoutError,
+    ValueError,
+)
 
 
 @dataclass
@@ -68,6 +102,8 @@ def is_public(address: str) -> bool:
             ip = ip.ipv4_mapped
         elif ip in _NAT64 or ip.sixtofour or ip.teredo:
             return False
+        elif ip.is_site_local:
+            return False
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
@@ -77,7 +113,7 @@ async def _resolve(host: str) -> list[str]:
     except socket.gaierror as exc:
         if exc.errno == socket.EAI_NONAME:
             raise NoSuchSite(host) from exc
-        raise httpx.ConnectError(f"could not look up {host}") from exc
+        raise NotLookedUp(host) from exc
     except UnicodeError as exc:
         raise NotAllowed(host) from exc
     return sorted({entry[4][0] for entry in found}, key=lambda ip: (":" in ip, ip))
@@ -138,6 +174,7 @@ class _Reader(HTMLParser):
         self.title = ""
         self._in_title = False
         self._skipping: list[str] = []
+        self._open: Counter[str] = Counter()
         self._inside = 0
         self._all: list[str] = []
         self._main: list[str] = []
@@ -152,6 +189,7 @@ class _Reader(HTMLParser):
             self._in_title = True
         elif tag in self._SKIP:
             self._skipping.append(tag)
+            self._open[tag] += 1
         elif tag in self._BLOCK:
             self._inside += tag in self._BODY
             self._add("\n")
@@ -159,9 +197,11 @@ class _Reader(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
-        elif tag in self._skipping:
-            while self._skipping.pop() != tag:
-                pass
+        elif self._open[tag]:
+            closed = ""
+            while closed != tag:
+                closed = self._skipping.pop()
+                self._open[closed] -= 1
         elif tag in self._BLOCK:
             self._add("\n")
             if tag in self._BODY and self._inside:
@@ -213,7 +253,7 @@ def tidy_title(title: str, url: str, site: str = "") -> str:
 
 def looks_blocked(title: str, line: str, words: str, url: str, site: str = "") -> bool:
     """A robot check, a sign-in page, or a page that says only its site's name."""
-    if len(words) < WALL_WORDS and (_WALL.search(title) or _SIGN_IN.search(title)):
+    if len(words) < WALL_WORDS and _WALL.search(title):
         return True
     bare = not title or _plain(title) in _site_names(url, site)
     deep = urlsplit(url).path.strip("/") != ""
@@ -227,43 +267,79 @@ def _decoded(body: bytes, content_type: str) -> str:
         inside = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", body[:4096], re.IGNORECASE)
         found = inside[1].decode("ascii") if inside else "utf-8"
     try:
-        return body.decode(found, errors="replace")
+        return body.decode(found if _CHARSETS.fullmatch(found) else "utf-8", errors="replace")
     except LookupError:
         return body.decode("utf-8", errors="replace")
 
 
-def _parsed(page: str) -> _Reader:
+def _parsed(body: bytes, content_type: str) -> tuple[_Reader, str]:
+    """What a page holds and its words, as far as it can be read in READ_SECONDS."""
+    page = _decoded(body, content_type)
     reader = _Reader()
-    reader.feed(page)
-    reader.close()
-    return reader
+    until = time.monotonic() + READ_SECONDS
+    try:
+        for at in range(0, len(page), 50_000):
+            if time.monotonic() > until:
+                break
+            reader.feed(page[at : at + 50_000])
+        # Never call reader.close(): it rescans every unclosed tag, which takes minutes.
+        reader.feed("<p>")
+    except AssertionError:
+        logger.info("A page's markup could not be read to its end")
+    return reader, reader.words()
 
 
 def _file_name(url: str) -> str:
     return _one_line(unquote(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]), TITLE_CHARS)
 
 
+async def _body(response: httpx.Response, most: int) -> tuple[bytes, bool]:
+    """The first `most` bytes of a body, and whether that was all of it."""
+    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+    if encoding not in ("identity", "", "gzip"):
+        raise httpx.DecodingError(f"unexpected encoding {encoding[:40]}")
+    unzip = zlib.decompressobj(47) if encoding == "gzip" else None
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        # Never decompress without a limit: a small chunk can hold gigabytes.
+        body += unzip.decompress(chunk, most + 1 - len(body)) if unzip else chunk
+        if len(body) > most:
+            return bytes(body[:most]), False
+    return bytes(body), True
+
+
 async def _get(
     client: httpx.AsyncClient, url: str, most: int
 ) -> tuple[httpx.Response, bytes, bool]:
-    """The response, its first `most` bytes, and whether that was all of it."""
-    async with client.stream("GET", url) as response:
-        body = bytearray()
-        async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) > most:
-                return response, bytes(body[:most]), False
-        return response, bytes(body), True
+    """Follow redirects without reading their bodies; the last response and its body's start."""
+    request = client.build_request("GET", url)
+    for _ in range(REDIRECTS + 1):
+        response = await client.send(request, stream=True)
+        try:
+            if response.next_request is None:
+                body, whole = await _body(response, most)
+                return response, body, whole
+        finally:
+            await response.aclose()
+        request = response.next_request
+    raise httpx.TooManyRedirects("too many redirects", request=request)
 
 
-async def _picture(client: httpx.AsyncClient, url: str) -> bytes | None:
+async def _picture(client: httpx.AsyncClient, page: str, image: str) -> bytes | None:
     try:
         async with asyncio.timeout(PICTURE_SECONDS):
-            response, body, whole = await _get(client, url, PICTURE_BYTES)
-    except (httpx.HTTPError, httpx.InvalidURL, NotAllowed, NoSuchSite, TimeoutError, ValueError):
+            response, body, whole = await _get(client, urljoin(page, image), PICTURE_BYTES)
+    except _TROUBLE:
         return None
     good = response.status_code == 200 and whole and body.startswith(_IMAGE_STARTS)
     return body if good else None
+
+
+def _asks_for_sign_in(title: str, asked: str, final: str) -> bool:
+    if _SIGN_IN.search(title):
+        return True
+    landed = urlsplit(final)
+    return final != asked and bool(_SIGN_IN_PLACE.search(f"//{landed.netloc}{landed.path}"))
 
 
 async def _read(client: httpx.AsyncClient, url: str, want_picture: bool) -> Page:
@@ -271,29 +347,28 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool) -> Page
         response, body, whole = await _get(client, url, PAGE_BYTES)
     if response.status_code in (404, 410):
         return Page("missing")
-    if response.status_code >= 400:
-        return Page("blocked", may_ask_reader=response.status_code not in (401, 407))
     final = str(response.url)
     kind = response.headers.get("content-type", "").lower()
-    if kind.startswith("image/"):
+    failed = response.status_code >= 400
+    if kind.startswith("image/") and not failed:
         shown = whole and want_picture and body.startswith(_IMAGE_STARTS)
         return Page("ok", title=_file_name(final), picture=body if shown else None)
-    if "html" not in kind and not body.lstrip()[:15].lower().startswith(
-        (b"<!doctype html", b"<html")
-    ):
+    looks_html = body.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
+    if "html" not in kind and not looks_html and not failed:
         return Page("ok", title=_file_name(final))
 
-    reader = await asyncio.to_thread(_parsed, _decoded(body, kind))
+    reader, words = await asyncio.to_thread(_parsed, body, kind)
     meta = reader.meta
     site = meta.get("og:site_name", "")
     title = tidy_title(meta.get("og:title") or reader.title, final, site)
+    if response.status_code in (401, 407) or _asks_for_sign_in(title, url, final):
+        return Page("blocked", may_ask_reader=False)
     described = ("og:description", "description", "twitter:description")
     line = _one_line(next((meta[k] for k in described if k in meta), ""), LINE_CHARS)
-    words = reader.words()
-    if looks_blocked(title, line, words, final, site):
-        return Page("blocked", may_ask_reader=not _SIGN_IN.search(title))
+    if failed or looks_blocked(title, line, words, final, site):
+        return Page("blocked")
     image = next((meta[k] for k in ("og:image", "twitter:image") if k in meta), "")
-    picture = await _picture(client, urljoin(final, image)) if image and want_picture else None
+    picture = await _picture(client, final, image) if image and want_picture else None
     return Page("ok", title, line, words, picture)
 
 
@@ -305,15 +380,16 @@ async def open_page(
         transport=transport or PublicOnly(),
         headers=_HEADERS,
         timeout=10.0,
-        follow_redirects=True,
-        max_redirects=REDIRECTS,
+        follow_redirects=False,
         trust_env=False,
     ) as client:
         try:
             return await _read(client, url, want_picture)
+        except NotLookedUp:
+            return Page("blocked", may_ask_reader=False)
         except (NotAllowed, httpx.InvalidURL, httpx.UnsupportedProtocol):
             return Page("not_allowed", may_ask_reader=False)
         except NoSuchSite:
             return Page("missing")
-        except (httpx.HTTPError, TimeoutError, ValueError):
+        except _TROUBLE:
             return Page("blocked")
