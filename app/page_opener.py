@@ -389,7 +389,7 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
     described = ("og:description", "description", "twitter:description")
     line = _one_line(next((meta[k] for k in described if k in meta), ""), LINE_CHARS)
     if failed or looks_blocked(title, line, words, final, site):
-        return Page("blocked")
+        return Page("blocked", may_ask_reader=not _passed_sign_in(hops))
     image = next((meta[k] for k in ("og:image", "twitter:image") if k in meta), "")
     picture = await _picture(client, final, image) if image and want_picture else None
     return Page("ok", title, line, words, picture)

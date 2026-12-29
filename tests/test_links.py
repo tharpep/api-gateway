@@ -191,17 +191,20 @@ async def test_a_sign_in_that_never_answers_is_not_for_the_reader():
 
 
 @pytest.mark.parametrize(
+    ("title", "status"), [("No", 403), ("Just a moment...", 200)], ids=["refused", "robot check"]
+)
+@pytest.mark.parametrize(
     "hops",
     [
         ["https://docs.example/private", "https://login.example/x", "https://check.example/y"],
         ["https://docs.example/auth/private", "https://login.example/x"],
     ],
 )
-async def test_a_failed_page_behind_a_sign_in_is_not_for_the_reader(hops):
+async def test_a_failed_page_behind_a_sign_in_is_not_for_the_reader(hops, title, status):
     pages = {
         here: httpx.Response(302, headers={"location": there}) for here, there in pairwise(hops)
     }
-    pages[hops[-1]] = html("<title>No</title>", status=403)
+    pages[hops[-1]] = html(f"<title>{title}</title>", status=status)
     page = await open_page(hops[0], transport=site(pages))
     assert (page.state, page.may_ask_reader) == ("blocked", False)
 
