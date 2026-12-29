@@ -19,6 +19,7 @@ from app.http_client import shutdown as http_client_shutdown
 from app.http_client import startup as http_client_startup
 from app.mcp_server import build_app as build_mcp_app
 from app.mcp_server import mcp as mcp_server
+from app.mcp_server import mcp_read as mcp_read_server
 from app.routers import (
     ai,
     atlas,
@@ -78,7 +79,7 @@ async def lifespan(_: FastAPI):
     await init_pool()
     service_health.start()  # no-op unless PROXMOX_HOST is set (homelab only)
 
-    async with mcp_server.session_manager.run():
+    async with mcp_server.session_manager.run(), mcp_read_server.session_manager.run():
         yield
 
     await service_health.stop()
@@ -124,9 +125,7 @@ app.include_router(
 app.include_router(
     storage.router, prefix="/storage", tags=["storage"], dependencies=[Depends(verify_api_key)]
 )
-app.include_router(
-    kb.router, prefix="/kb", tags=["kb"], dependencies=[Depends(verify_api_key)]
-)
+app.include_router(kb.router, prefix="/kb", tags=["kb"], dependencies=[Depends(verify_api_key)])
 app.include_router(
     context.router, prefix="/context", tags=["context"], dependencies=[Depends(verify_api_key)]
 )
@@ -179,11 +178,13 @@ app.include_router(
 
 # MCP (streamable HTTP) at /mcp/ — API key enforced inside build_mcp_app()
 app.mount("/mcp", build_mcp_app())
+app.mount("/mcp-read", build_mcp_app(mcp_read_server))
 app.include_router(
     places.router, prefix="/places", tags=["places"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
-    multi_search.router, prefix="/multi-search", tags=["multi-search"],
+    multi_search.router,
+    prefix="/multi-search",
+    tags=["multi-search"],
     dependencies=[Depends(verify_api_key)],
 )
-

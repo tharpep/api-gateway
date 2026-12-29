@@ -49,6 +49,7 @@ _CHARSETS = re.compile(
     re.IGNORECASE,
 )
 _PORTS = {None, 80, 443}
+_PRIVATE_NAMES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".home.arpa")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _WALL = re.compile(
     r"just a moment|security checkpoint|attention required|access (to this page )?(is |has been )?"
@@ -133,6 +134,25 @@ async def _resolve(host: str) -> list[str]:
     except UnicodeError as exc:
         raise NotAllowed(host) from exc
     return sorted({entry[4][0] for entry in found}, key=lambda ip: (":" in ip, ip))
+
+
+async def require_public(url: str) -> None:
+    """Raise unless an address is http or https to a host that is public at every address."""
+    # Never let these through: parsers disagree on them, so another service could read another host.
+    if any(char <= " " or char in "\\\x7f" for char in url):
+        raise NotAllowed(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise NotAllowed(url) from exc
+    host = (parts.hostname or "").rstrip(".")
+    if parts.scheme not in ("http", "https") or not host or "@" in parts.netloc:
+        raise NotAllowed(url)
+    if host.endswith(_PRIVATE_NAMES):
+        raise NotAllowed(host)
+    addresses = await _resolve(host)
+    if not addresses or not all(map(is_public, addresses)):
+        raise NotAllowed(host)
 
 
 class PublicOnly(httpx.AsyncBaseTransport):

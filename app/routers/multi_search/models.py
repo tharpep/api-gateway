@@ -55,6 +55,7 @@ class AggregateSearchResponse(BaseModel):
     temporal_buckets: dict[str, list[int]]  # "24h"|"week"|"month" → indices into results
     source_distribution: dict[str, int]
     corroboration_clusters: list[CorroborationCluster]
+    failed_sources: dict[str, str] = {}
 
 
 class PlatformSearchResponse(BaseModel):

@@ -1,8 +1,9 @@
 """Per-platform async search adapters.
 
-Each adapter returns list[UnifiedResult] and degrades gracefully:
+Each adapter returns list[UnifiedResult]:
 - Missing credentials → return [] silently
-- HTTP/timeout errors → log warning, return []
+- HTTP/timeout errors → raise, so the caller can say which source did not answer
+  (custom RSS raises only when every feed fails)
 
 Timeouts: 15s per adapter (10s per feed for custom RSS).
 """
@@ -30,6 +31,15 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Shared utilities
 # ---------------------------------------------------------------------------
+
+
+def describe_failure(exc: BaseException) -> str:
+    """Why a source failed, leaving out its address, which can carry a key."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "timed out"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
 
 
 def _domain(url: str) -> str:
@@ -107,15 +117,11 @@ async def search_hn(
     if since_dt:
         params["numericFilters"] = f"created_at_i>{int(since_dt.timestamp())}"
 
-    try:
-        resp = await get_client().get(
-            f"https://hn.algolia.com/api/v1/{endpoint}", params=params, timeout=15.0
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("HN adapter error: %s", exc)
-        return []
+    resp = await get_client().get(
+        f"https://hn.algolia.com/api/v1/{endpoint}", params=params, timeout=15.0
+    )
+    resp.raise_for_status()
+    data = resp.json()
 
     results = []
     for hit in data.get("hits", []):
@@ -150,18 +156,14 @@ async def search_google_news_rss(
     url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-US&gl=US&ceid=US:en"
     since_dt = _since_ts(since)
 
-    try:
-        resp = await get_client().get(url, follow_redirects=True, timeout=15.0)
-        resp.raise_for_status()
-        root = ElementTree.fromstring(resp.content)
-    except Exception as exc:
-        logger.warning("Google News RSS adapter error: %s", exc)
-        return []
+    resp = await get_client().get(url, follow_redirects=True, timeout=15.0)
+    resp.raise_for_status()
+    root = ElementTree.fromstring(resp.content)
 
     results = []
     channel = root.find("channel")
     if channel is None:
-        return []
+        raise ValueError("Google News sent no RSS channel")
 
     for item in channel.findall("item")[:max_results]:
         try:
@@ -225,15 +227,9 @@ async def search_gnews(
         except Exception:
             pass
 
-    try:
-        resp = await get_client().get(
-            "https://gnews.io/api/v4/search", params=params, timeout=15.0
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("GNews adapter error: %s", exc)
-        return []
+    resp = await get_client().get("https://gnews.io/api/v4/search", params=params, timeout=15.0)
+    resp.raise_for_status()
+    data = resp.json()
 
     results = []
     for article in data.get("articles", []):
@@ -375,13 +371,9 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
 async def _fetch_one_rss(
     client: httpx.AsyncClient, feed_url: str, query_terms: list[str]
 ) -> list[UnifiedResult]:
-    try:
-        resp = await client.get(feed_url, follow_redirects=True, timeout=10.0)
-        resp.raise_for_status()
-        return _parse_rss_feed(resp.content, feed_url, query_terms)
-    except Exception as exc:
-        logger.warning("Custom RSS feed %s error: %s", feed_url, exc)
-        return []
+    resp = await client.get(feed_url, follow_redirects=True, timeout=10.0)
+    resp.raise_for_status()
+    return _parse_rss_feed(resp.content, feed_url, query_terms)
 
 
 async def search_custom_rss(
@@ -402,9 +394,15 @@ async def search_custom_rss(
     )
 
     all_results: list[UnifiedResult] = []
-    for batch in per_feed:
+    failures: list[BaseException] = []
+    for feed_url, batch in zip(feed_urls, per_feed):
         if isinstance(batch, list):
             all_results.extend(batch)
+        else:
+            logger.warning("Custom RSS feed %s error: %s", feed_url, describe_failure(batch))
+            failures.append(batch)
+    if len(failures) == len(feed_urls):
+        raise failures[0]
 
     # Apply since filter
     if since_dt:

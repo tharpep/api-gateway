@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -7,7 +7,7 @@ from app.config import settings
 
 router = APIRouter(tags=["health"])
 
-_startup_time = datetime.now(timezone.utc)
+_startup_time = datetime.now(UTC)
 
 
 class EndpointInfo(BaseModel):
@@ -57,14 +57,20 @@ ENDPOINTS = [
     EndpointInfo(path="/storage", description="Drive files and folders", provider="Google Drive"),
     EndpointInfo(path="/sheets", description="Spreadsheets", provider="Google Sheets"),
     EndpointInfo(path="/places", description="Place search and details", provider="Google Maps"),
-    EndpointInfo(path="/search", description="Web search and page fetch", provider="Tavily"),
+    EndpointInfo(
+        path="/search",
+        description="Find papers, docs, news or pages, and fetch a page",
+        provider="Tavily, OpenAlex, news feeds",
+    ),
     EndpointInfo(
         path="/multi-search",
         description="News and social search with bias signals",
         provider="GNews, Google News RSS, HN, RSS",
     ),
     EndpointInfo(path="/github", description="Repos, issues, PRs, code", provider="GitHub"),
-    EndpointInfo(path="/kb", description="Knowledge base search, uploads and sources", provider="KB service"),
+    EndpointInfo(
+        path="/kb", description="Knowledge base search, uploads and sources", provider="KB service"
+    ),
     EndpointInfo(path="/journal", description="Work contribution journal", provider="Postgres"),
     EndpointInfo(
         path="/finance", description="Accounts, balances, bills and income", provider="Postgres"
@@ -77,6 +83,7 @@ ENDPOINTS = [
         path="/homelab", description="Host, containers, service health", provider="Proxmox"
     ),
     EndpointInfo(path="/mcp", description="MCP tools for Claude and agy"),
+    EndpointInfo(path="/mcp-read", description="MCP tools that only search and read web pages"),
     EndpointInfo(path="/context", description="Aggregated context snapshot (stub)"),
     EndpointInfo(path="/webhooks", description="Webhook ingestion (stub)"),
 ]
@@ -94,7 +101,7 @@ def _check_google_services() -> IntegrationStatus:
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
@@ -104,7 +111,7 @@ def _check_pushover() -> IntegrationStatus:
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
@@ -114,7 +121,7 @@ def _check_anthropic() -> IntegrationStatus:
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
@@ -124,7 +131,7 @@ def _check_openrouter() -> IntegrationStatus:
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
@@ -135,12 +142,12 @@ def _check_proxmox() -> IntegrationStatus:
         return IntegrationStatus(
             connected=True,
             status="read-only (no power token)",
-            last_check=datetime.now(timezone.utc).isoformat(),
+            last_check=datetime.now(UTC).isoformat(),
         )
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
@@ -151,13 +158,13 @@ def _check_configured(configured: bool, missing: str) -> IntegrationStatus:
     return IntegrationStatus(
         connected=True,
         status="ok",
-        last_check=datetime.now(timezone.utc).isoformat(),
+        last_check=datetime.now(UTC).isoformat(),
     )
 
 
 @router.get("/health", response_model=HealthResponse)
 async def health_check():
-    uptime = (datetime.now(timezone.utc) - _startup_time).total_seconds()
+    uptime = (datetime.now(UTC) - _startup_time).total_seconds()
 
     return HealthResponse(
         status="ok",
@@ -183,9 +190,7 @@ async def get_integrations():
         tavily=_check_configured(bool(settings.tavily_api_key), "api key not configured"),
         github=_check_configured(bool(settings.github_token), "token not configured"),
         gnews=_check_configured(bool(settings.gnews_api_key), "api key not configured"),
-        google_maps=_check_configured(
-            bool(settings.google_maps_api_key), "api key not configured"
-        ),
+        google_maps=_check_configured(bool(settings.google_maps_api_key), "api key not configured"),
         knowledge_base=_check_configured(
             bool(settings.kb_service_url), "KB_SERVICE_URL not configured"
         ),
