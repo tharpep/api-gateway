@@ -3,7 +3,8 @@
 import base64
 import logging
 import re
-from typing import Any
+from dataclasses import asdict
+from typing import Annotated, Any
 from urllib.parse import urldefrag
 
 from fastapi import APIRouter, HTTPException
@@ -23,9 +24,16 @@ _MD_LINK = re.compile(r"\[([^\]]{0,300})\]\([^)]{0,2000}\)")
 _MD_MARKS = re.compile(r"^[ \t]*(#{1,6}[ \t]+|>[ \t]+)|\*\*|__|`", re.MULTILINE)
 
 
+Address = Annotated[str, Field(min_length=8, max_length=2000, pattern=r"^(?i:https?)://\S+$")]
+
+
 class OpenBody(BaseModel):
-    url: str = Field(min_length=8, max_length=2000, pattern=r"^(?i:https?)://\S+$")
+    url: Address
     picture: bool = True
+
+
+class CheckBody(BaseModel):
+    urls: list[Address] = Field(max_length=200)
 
 
 async def _ask_reader(url: str) -> Page | None:
@@ -65,3 +73,10 @@ async def open_link(body: OpenBody) -> dict[str, Any]:
         "words": page.words,
         "picture": base64.b64encode(page.picture).decode() if page.picture else None,
     }
+
+
+@router.post("/check")
+async def check_links(body: CheckBody) -> dict[str, Any]:
+    """Say which of these addresses are `missing`, and where a Google redirect address leads."""
+    checks = await page_opener.check_addresses(body.urls)
+    return {"links": [{"url": url, **asdict(check)} for url, check in checks.items()]}

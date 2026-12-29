@@ -7,7 +7,7 @@ import re
 import socket
 import time
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Literal
@@ -25,6 +25,10 @@ READ_SECONDS = 5.0
 PAGE_BYTES = 2_000_000
 PICTURE_BYTES = 5_000_000
 REDIRECTS = 5
+CHECKS_AT_ONCE = 12
+CHECKS_PER_SITE = 3
+CHECK_SECONDS = 8.0
+CHECK_ALL_SECONDS = 20.0
 TITLE_CHARS = 200
 LINE_CHARS = 300
 WORDS_CHARS = 20_000
@@ -59,6 +63,8 @@ _SIGN_IN_PLACE = re.compile(
     re.IGNORECASE,
 )
 _SETTLED = (401, 404, 407, 410)
+_NOT_THERE = (404, 410)
+_GOOGLE_REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
 _IMAGE_STARTS = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"RIFF", b"GIF8")
 
 
@@ -95,6 +101,14 @@ class Page:
     picture: bytes | None = None
     # Never True for a page that asked for a sign-in: its address may be private.
     may_ask_reader: bool = True
+
+
+@dataclass
+class Check:
+    """Whether an address leads anywhere, and the page a Google redirect address stands for."""
+
+    state: State = "blocked"
+    leads_to: str = ""
 
 
 def is_public(address: str) -> bool:
@@ -365,7 +379,7 @@ def _passed_sign_in(hops: list[str]) -> bool:
 async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str]) -> Page:
     async with asyncio.timeout(OPEN_SECONDS):
         response, body, whole = await _get(client, url, PAGE_BYTES, hops)
-    if response.status_code in (404, 410):
+    if response.status_code in _NOT_THERE:
         return Page("missing")
     if response.status_code in (401, 407):
         return Page("blocked", may_ask_reader=False)
@@ -417,3 +431,61 @@ async def open_page(
             return Page("missing")
         except _TROUBLE:
             return Page("blocked", may_ask_reader=not _passed_sign_in(hops))
+
+
+async def _check(client: httpx.AsyncClient, url: str, check: Check) -> None:
+    hops: list[str] = []
+    try:
+        async with asyncio.timeout(CHECK_SECONDS):
+            response, _, _ = await _get(client, url, 0, hops)
+        if response.status_code in _NOT_THERE:
+            check.state = "missing"
+        elif response.status_code < 400:
+            check.state = "ok"
+    except NotLookedUp:
+        pass
+    except (NotAllowed, httpx.InvalidURL, httpx.UnsupportedProtocol):
+        check.state = "not_allowed"
+        return
+    except NoSuchSite:
+        check.state = "missing"
+    except _TROUBLE:
+        pass
+    finally:
+        if url.startswith(_GOOGLE_REDIRECT) and len(hops) > 1 and check.state != "not_allowed":
+            check.leads_to = hops[1]
+
+
+async def check_addresses(
+    urls: list[str],
+    seconds: float = CHECK_ALL_SECONDS,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Check]:
+    """Say which addresses lead nowhere; one not settled within `seconds` is `blocked`."""
+    checks = {url: Check() for url in urls}
+    turn = asyncio.Semaphore(CHECKS_AT_ONCE)
+    site_turns = defaultdict(lambda: asyncio.Semaphore(CHECKS_PER_SITE))
+
+    async def check(client: httpx.AsyncClient, url: str) -> None:
+        site = url if url.startswith(_GOOGLE_REDIRECT) else url.split("/")[2].lower()
+        async with site_turns[site], turn:
+            await _check(client, url, checks[url])
+
+    async with httpx.AsyncClient(
+        transport=transport or PublicOnly(),
+        headers=_HEADERS,
+        timeout=10.0,
+        follow_redirects=False,
+        trust_env=False,
+    ) as client:
+        tasks = [asyncio.create_task(check(client, url)) for url in checks]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout=seconds)
+        finally:
+            for task in tasks:
+                task.cancel()
+            for failure in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(failure, Exception):
+                    logger.error("An address could not be checked", exc_info=failure)
+    return checks
