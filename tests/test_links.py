@@ -158,6 +158,50 @@ async def test_a_page_that_redirects_to_a_sign_in_is_not_for_the_reader():
     assert (page.state, page.may_ask_reader) == ("blocked", False)
 
 
+async def test_a_page_about_signing_in_is_read():
+    page = await opened(html("<title>Sign in with Apple: a guide</title>", "How it works. " * 200))
+    assert (page.state, page.title) == ("ok", "Sign in with Apple: a guide")
+
+
+@pytest.mark.parametrize(
+    "path", ["https://id.example/wiki/Komputer", "https://docs.example/guides/auth/tokens"]
+)
+async def test_a_redirect_within_such_a_site_is_not_a_sign_in(names, path):
+    names["id.example"] = names["docs.example"] = [PUBLIC]
+    moved = httpx.Response(301, headers={"location": path})
+    page = await through(
+        lambda r: moved if r.url.scheme == "http" else html("<title>Komputer</title>", "Mesin"),
+        path.replace("https", "http"),
+    )
+    assert (page.state, page.title) == ("ok", "Komputer")
+
+
+@pytest.mark.parametrize(("status", "state"), [(401, "blocked"), (404, "missing")])
+async def test_a_settled_answer_needs_no_body(status, state):
+    head = {"content-type": "text/html", "content-encoding": "br"}
+    page = await opened(httpx.Response(status, headers=head, stream=Counted(b"x", 1)))
+    assert (page.state, page.may_ask_reader and state == "blocked") == (state, False)
+
+
+async def test_a_sign_in_that_never_answers_is_not_for_the_reader():
+    moved = httpx.Response(302, headers={"location": "https://login.example/x"})
+    page = await opened(moved, more={"https://login.example/x": httpx.ReadTimeout("slow")})
+    assert (page.state, page.may_ask_reader) == ("blocked", False)
+
+
+async def test_what_follows_a_zipped_page_is_not_read():
+    class Endless(Counted):
+        async def __aiter__(self):
+            yield gzip.compress(b"<title>Comet</title>")
+            async for chunk in super().__aiter__():
+                yield chunk
+
+    body = Endless(b"x" * 1000, 100_000)
+    packed = {"content-type": "text/html", "content-encoding": "gzip"}
+    page = await opened(httpx.Response(200, headers=packed, stream=body))
+    assert (page.title, body.read) == ("Comet", 0)
+
+
 async def test_a_zipped_page_is_read_and_a_zip_bomb_is_cut():
     packed = {"content-type": "text/html", "content-encoding": "gzip"}
     small = gzip.compress(b"<title>Comet</title>")
@@ -402,10 +446,18 @@ def test_a_blocked_page_is_read_by_the_reader(route):
     assert route.asked == ["https://a.example/x"]
 
 
-def test_reader_text_full_of_open_brackets_is_read_quickly(route):
+@pytest.mark.parametrize("text", ["![" * 1_000_000, "\n" * 1_000_000, "[" * 1_000_000])
+def test_hostile_reader_text_is_read_quickly(route, text):
     started = time.monotonic()
-    route.use(Page("blocked"), {"title": "T", "raw_content": "![" * 1_000_000})
+    route.use(Page("blocked"), {"title": "T", "raw_content": text})
+    route.post("/links/open", json={"url": "https://a.example/b"})
     assert time.monotonic() - started < 5
+
+
+def test_a_sign_in_page_from_the_reader_is_not_kept(route):
+    route.use(Page("blocked"), {"title": "Sign in to Acme", "raw_content": "Password"})
+    got = route.post("/links/open", json={"url": "https://a.example/b"}).json()
+    assert (got["state"], got["title"]) == ("blocked", "")
 
 
 @pytest.mark.parametrize(

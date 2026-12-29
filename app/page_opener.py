@@ -40,7 +40,8 @@ _HEADERS = {
 # Never decode with a codec outside this list: the page names it, and some run for minutes.
 _CHARSETS = re.compile(
     r"utf-?(8|16)(le|be)?|us-ascii|iso-8859-\d+|latin-?1|windows-\d+|cp\d+"
-    r"|shift[_-]?jis|x-sjis|euc-(jp|kr)|gb(k|2312|18030)|big5(-hkscs)?|koi8-[ru]",
+    r"|shift[_-]?jis|x-sjis|euc-(jp|kr)|gb(k|2312|18030)|big5(-hkscs)?|koi8-[ru]"
+    r"|iso-2022-jp",
     re.IGNORECASE,
 )
 _PORTS = {None, 80, 443}
@@ -57,6 +58,7 @@ _SIGN_IN_PLACE = re.compile(
     r"^//(login|signin|accounts?|auth|sso|id)\.|/(login|log-in|signin|sign-in|sso|oauth2?|auth)(/|$)",
     re.IGNORECASE,
 )
+_SETTLED = (401, 404, 407, 410)
 _IMAGE_STARTS = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"RIFF", b"GIF8")
 
 
@@ -252,7 +254,7 @@ def tidy_title(title: str, url: str, site: str = "") -> str:
 
 
 def looks_blocked(title: str, line: str, words: str, url: str, site: str = "") -> bool:
-    """A robot check, a sign-in page, or a page that says only its site's name."""
+    """A robot check, or a page that says only its site's name."""
     if len(words) < WALL_WORDS and _WALL.search(title):
         return True
     bare = not title or _plain(title) in _site_names(url, site)
@@ -305,17 +307,22 @@ async def _body(response: httpx.Response, most: int) -> tuple[bytes, bool]:
         body += unzip.decompress(chunk, most + 1 - len(body)) if unzip else chunk
         if len(body) > most:
             return bytes(body[:most]), False
+        if unzip and unzip.eof:
+            break
     return bytes(body), True
 
 
 async def _get(
-    client: httpx.AsyncClient, url: str, most: int
+    client: httpx.AsyncClient, url: str, most: int, hops: list[str]
 ) -> tuple[httpx.Response, bytes, bool]:
     """Follow redirects without reading their bodies; the last response and its body's start."""
     request = client.build_request("GET", url)
     for _ in range(REDIRECTS + 1):
+        hops.append(str(request.url))
         response = await client.send(request, stream=True)
         try:
+            if response.status_code in _SETTLED:
+                return response, b"", True
             if response.next_request is None:
                 body, whole = await _body(response, most)
                 return response, body, whole
@@ -328,25 +335,31 @@ async def _get(
 async def _picture(client: httpx.AsyncClient, page: str, image: str) -> bytes | None:
     try:
         async with asyncio.timeout(PICTURE_SECONDS):
-            response, body, whole = await _get(client, urljoin(page, image), PICTURE_BYTES)
+            response, body, whole = await _get(client, urljoin(page, image), PICTURE_BYTES, [])
     except _TROUBLE:
         return None
     good = response.status_code == 200 and whole and body.startswith(_IMAGE_STARTS)
     return body if good else None
 
 
-def _asks_for_sign_in(title: str, asked: str, final: str) -> bool:
-    if _SIGN_IN.search(title):
-        return True
-    landed = urlsplit(final)
-    return final != asked and bool(_SIGN_IN_PLACE.search(f"//{landed.netloc}{landed.path}"))
+def names_sign_in(title: str, words: str) -> bool:
+    return len(words) < WALL_WORDS and bool(_SIGN_IN.search(title))
 
 
-async def _read(client: httpx.AsyncClient, url: str, want_picture: bool) -> Page:
+def _sent_to_sign_in(hops: list[str]) -> bool:
+    """Whether redirects led from an ordinary address to a sign-in one."""
+    places = [urlsplit(hop) for hop in (hops[0], hops[-1])] if hops else []
+    found = [bool(_SIGN_IN_PLACE.search(f"//{at.netloc}{at.path}")) for at in places]
+    return found == [False, True]
+
+
+async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str]) -> Page:
     async with asyncio.timeout(OPEN_SECONDS):
-        response, body, whole = await _get(client, url, PAGE_BYTES)
+        response, body, whole = await _get(client, url, PAGE_BYTES, hops)
     if response.status_code in (404, 410):
         return Page("missing")
+    if response.status_code in (401, 407):
+        return Page("blocked", may_ask_reader=False)
     final = str(response.url)
     kind = response.headers.get("content-type", "").lower()
     failed = response.status_code >= 400
@@ -361,7 +374,8 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool) -> Page
     meta = reader.meta
     site = meta.get("og:site_name", "")
     title = tidy_title(meta.get("og:title") or reader.title, final, site)
-    if response.status_code in (401, 407) or _asks_for_sign_in(title, url, final):
+    sent = _sent_to_sign_in(hops) and (failed or len(words) < WALL_WORDS)
+    if sent or names_sign_in(title, words):
         return Page("blocked", may_ask_reader=False)
     described = ("og:description", "description", "twitter:description")
     line = _one_line(next((meta[k] for k in described if k in meta), ""), LINE_CHARS)
@@ -383,8 +397,9 @@ async def open_page(
         follow_redirects=False,
         trust_env=False,
     ) as client:
+        hops: list[str] = []
         try:
-            return await _read(client, url, want_picture)
+            return await _read(client, url, want_picture, hops)
         except NotLookedUp:
             return Page("blocked", may_ask_reader=False)
         except (NotAllowed, httpx.InvalidURL, httpx.UnsupportedProtocol):
@@ -392,4 +407,4 @@ async def open_page(
         except NoSuchSite:
             return Page("missing")
         except _TROUBLE:
-            return Page("blocked")
+            return Page("blocked", may_ask_reader=not _sent_to_sign_in(hops))

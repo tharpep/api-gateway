@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 READER_CHARS = 5 * page_opener.WORDS_CHARS
 _MD_IMAGE = re.compile(r"!\[[^\]]{0,300}\]\([^)]{0,2000}\)")
 _MD_LINK = re.compile(r"\[([^\]]{0,300})\]\([^)]{0,2000}\)")
-_MD_MARKS = re.compile(r"^\s*(#{1,6}\s+|>\s+)|\*\*|__|`", re.MULTILINE)
+_MD_MARKS = re.compile(r"^[ \t]*(#{1,6}[ \t]+|>[ \t]+)|\*\*|__|`", re.MULTILINE)
 
 
 class OpenBody(BaseModel):
@@ -41,7 +41,9 @@ async def _ask_reader(url: str) -> Page | None:
     title = page_opener.tidy_title(found.get("title") or "", url)
     text = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", (found.get("raw_content") or "")[:READER_CHARS]))
     words = page_opener.tidy_words(_MD_MARKS.sub("", text))
-    if not title or page_opener.looks_blocked(title, "", words, url):
+    if not title or page_opener.names_sign_in(title, words):
+        return None
+    if page_opener.looks_blocked(title, "", words, url):
         return None
     return Page("ok", title=title, words=words)
 
