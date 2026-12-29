@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import gzip
 import socket
@@ -12,7 +13,18 @@ from fastapi.testclient import TestClient
 from app import page_opener
 from app.config import settings
 from app.main import app as whole_app
-from app.page_opener import NotAllowed, Page, PublicOnly, is_public, open_page, tidy_title
+from app.page_opener import (
+    Check,
+    NoSuchSite,
+    NotAllowed,
+    NotLookedUp,
+    Page,
+    PublicOnly,
+    check_addresses,
+    is_public,
+    open_page,
+    tidy_title,
+)
 from app.routers import links
 
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 20
@@ -511,3 +523,112 @@ def test_the_route_needs_the_api_key(monkeypatch):
     monkeypatch.setattr("app.dependencies.settings.api_key", "k")
     resp = TestClient(whole_app).post("/links/open", json={"url": "https://a.example/"})
     assert resp.status_code == 401
+
+
+GOOGLE = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"
+
+
+def moved(to):
+    return httpx.Response(302, headers={"location": to})
+
+
+@pytest.mark.parametrize(
+    "answer, state",
+    [
+        (httpx.Response(404), "missing"),
+        (httpx.Response(410), "missing"),
+        (NoSuchSite("a"), "missing"),
+        (html(), "ok"),
+        (httpx.Response(401), "blocked"),
+        (httpx.Response(403), "blocked"),
+        (httpx.Response(429), "blocked"),
+        (httpx.Response(500), "blocked"),
+        (httpx.ConnectTimeout("slow"), "blocked"),
+        (NotLookedUp("a"), "blocked"),
+        (NotAllowed("a"), "not_allowed"),
+    ],
+)
+async def test_only_an_address_that_leads_nowhere_is_missing(answer, state):
+    url = "https://a.example/x"
+    assert await check_addresses([url], transport=site({url: answer})) == {url: Check(state)}
+
+
+@pytest.mark.parametrize(
+    "page, check",
+    [
+        (html(), Check("ok", "https://a.example/x")),
+        (httpx.Response(403), Check("blocked", "https://a.example/x")),
+        (httpx.Response(404), Check("missing", "https://a.example/x")),
+        (NotAllowed("a"), Check("not_allowed")),
+        (moved("https://a.example/later"), Check("missing", "https://a.example/x")),
+    ],
+)
+async def test_a_google_redirect_says_which_page_it_stands_for(page, check):
+    answers = {GOOGLE: moved("https://a.example/x"), "https://a.example/x": page}
+    assert await check_addresses([GOOGLE], transport=site(answers)) == {GOOGLE: check}
+
+
+async def test_another_redirect_keeps_its_own_address():
+    answers = {"https://a.example/": moved("https://b.example/"), "https://b.example/": html()}
+    found = await check_addresses(["https://a.example/"], transport=site(answers))
+    assert found == {"https://a.example/": Check("ok")}
+
+
+async def test_a_check_ends_on_time_and_keeps_what_it_found():
+    async def answer(request):
+        if request.url.host == "slow.example":
+            await asyncio.sleep(30)
+        if str(request.url) == GOOGLE:
+            return moved("https://slow.example/x")
+        return httpx.Response(404)
+
+    urls = ["https://a.example/", "https://slow.example/", GOOGLE]
+    started = time.monotonic()
+    found = await check_addresses(urls, 0.3, httpx.MockTransport(answer))
+    assert time.monotonic() - started < 5
+    assert list(found.values()) == [
+        Check("missing"),
+        Check("blocked"),
+        Check("blocked", "https://slow.example/x"),
+    ]
+
+
+async def test_one_site_is_asked_a_few_pages_at_a_time():
+    now, most = 0, 0
+
+    async def answer(request):
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return unread(httpx.Response(200))
+
+    urls = [f"https://a.example/{n}" for n in range(10)]
+    found = await check_addresses(urls, transport=httpx.MockTransport(answer))
+    assert {check.state for check in found.values()} == {"ok"}
+    assert most == page_opener.CHECKS_PER_SITE
+
+
+def test_many_addresses_are_checked_in_one_call(route, monkeypatch):
+    async def check(urls):
+        return {url: Check("missing", "https://b.example/") for url in urls}
+
+    monkeypatch.setattr(links.page_opener, "check_addresses", check)
+    resp = route.post("/links/check", json={"urls": ["https://a.example/"]})
+    assert resp.json() == {
+        "links": [
+            {"url": "https://a.example/", "state": "missing", "leads_to": "https://b.example/"}
+        ]
+    }
+    assert route.asked == []
+
+
+def test_no_addresses_is_no_trouble(route):
+    assert route.post("/links/check", json={"urls": []}).json() == {"links": []}
+
+
+def test_a_check_takes_at_most_200_web_addresses(route):
+    urls = [f"https://a.example/{n}" for n in range(201)]
+    assert route.post("/links/check", json={"urls": urls}).status_code == 422
+    assert route.post("/links/check", json={"urls": ["ftp://a.example/"]}).status_code == 422
