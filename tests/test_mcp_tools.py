@@ -25,7 +25,7 @@ GROUPS = {
         profile_read mcp_server_list
         vault_search vault_read vault_list vault_backlinks vault_unresolved vault_orphans
         vault_tags finance_overview atlas_search""",
-    READ_OPEN: "multi_search",
+    READ_OPEN: "find_sources read_page",
     WRITE: """journal_add tasks_add delegate_code_task continue_job resume_job start_bakeoff
         promote_bakeoff board_file_card board_add_project board_add_workstream plan_save
         plan_map_patch plan_create profile_save mcp_server_save vault_create vault_append

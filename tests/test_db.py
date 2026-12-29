@@ -62,24 +62,28 @@ def test_the_app_opens_the_pool_before_the_poller_and_closes_it_after(monkeypatc
 
         return step
 
-    @asynccontextmanager
-    async def serving():
-        calls.append("serve")
-        yield
+    def serving(name):
+        @asynccontextmanager
+        async def run():
+            calls.append(name)
+            yield
+
+        return run
 
     monkeypatch.setattr(main.settings, "sentry_dsn", "")
     monkeypatch.setattr(main, "init_pool", note("open"))
     monkeypatch.setattr(main, "close_pool", note("close"))
     monkeypatch.setattr(main.service_health, "start", lambda: calls.append("poll"))
     monkeypatch.setattr(main.service_health, "stop", note("stop polling"))
-    monkeypatch.setattr(main.mcp_server.session_manager, "run", serving)
+    monkeypatch.setattr(main.mcp_server.session_manager, "run", serving("serve"))
+    monkeypatch.setattr(main.mcp_read_server.session_manager, "run", serving("serve read"))
 
     async def run():
         async with main.lifespan(main.app):
             pass
 
     asyncio.run(run())
-    assert calls == ["open", "poll", "serve", "stop polling", "close"]
+    assert calls == ["open", "poll", "serve", "serve read", "stop polling", "close"]
 
 
 def test_without_a_database_the_routes_answer_503_and_the_poller_carries_on(monkeypatch, startup):
