@@ -27,6 +27,7 @@ PICTURE_BYTES = 5_000_000
 REDIRECTS = 5
 CHECKS_AT_ONCE = 12
 CHECKS_PER_SITE = 3
+CHECK_SECONDS = 8.0
 CHECK_ALL_SECONDS = 20.0
 TITLE_CHARS = 200
 LINE_CHARS = 300
@@ -435,7 +436,7 @@ async def open_page(
 async def _check(client: httpx.AsyncClient, url: str, check: Check) -> None:
     hops: list[str] = []
     try:
-        async with asyncio.timeout(OPEN_SECONDS):
+        async with asyncio.timeout(CHECK_SECONDS):
             response, _, _ = await _get(client, url, 0, hops)
         if response.status_code in _NOT_THERE:
             check.state = "missing"
@@ -466,7 +467,8 @@ async def check_addresses(
     site_turns = defaultdict(lambda: asyncio.Semaphore(CHECKS_PER_SITE))
 
     async def check(client: httpx.AsyncClient, url: str) -> None:
-        async with site_turns[url.split("/")[2].lower()], turn:
+        site = url if url.startswith(_GOOGLE_REDIRECT) else url.split("/")[2].lower()
+        async with site_turns[site], turn:
             await _check(client, url, checks[url])
 
     async with httpx.AsyncClient(

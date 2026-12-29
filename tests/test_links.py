@@ -632,3 +632,27 @@ def test_a_check_takes_at_most_200_web_addresses(route):
     urls = [f"https://a.example/{n}" for n in range(201)]
     assert route.post("/links/check", json={"urls": urls}).status_code == 422
     assert route.post("/links/check", json={"urls": ["ftp://a.example/"]}).status_code == 422
+
+
+async def test_google_redirects_do_not_wait_for_each_other():
+    async def answer(request):
+        if request.url.host == "slow.example":
+            await asyncio.sleep(30)
+        return moved("https://slow.example/x")
+
+    urls = [f"{GOOGLE}{n}" for n in range(page_opener.CHECKS_AT_ONCE)]
+    found = await check_addresses(urls, 0.5, httpx.MockTransport(answer))
+    assert {check.leads_to for check in found.values()} == {"https://slow.example/x"}
+
+
+def test_a_check_reaches_only_public_addresses_and_asks_no_reader(route, monkeypatch):
+    async def resolve(host):
+        if host == "unknown.example":
+            raise NotLookedUp(host)
+        return ["127.0.0.1"]
+
+    monkeypatch.setattr(page_opener, "_resolve", resolve)
+    urls = ["http://inside.example/", "http://unknown.example/"]
+    found = route.post("/links/check", json={"urls": urls}).json()["links"]
+    assert [link["state"] for link in found] == ["not_allowed", "blocked"]
+    assert route.asked == []
