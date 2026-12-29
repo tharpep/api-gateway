@@ -6,6 +6,7 @@ import json
 import logging
 from collections import deque
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -120,6 +121,29 @@ def dns(monkeypatch):
 
     monkeypatch.setattr(page_opener, "_resolve", resolve)
     return table
+
+
+class Site:
+    """The page's own site, which refuses robots until told otherwise."""
+
+    def __init__(self):
+        self.asked: list[str] = []
+        self.answer = says(403, text="Forbidden")
+
+    def handle(self, request):
+        self.asked.append(request.headers["host"])
+        answer = self.answer(request)
+        return httpx.Response(
+            answer.status_code, headers=answer.headers, stream=httpx.ByteStream(answer.content)
+        )
+
+
+@pytest.fixture(autouse=True)
+def site(monkeypatch):
+    fake = Site()
+    guarded = page_opener.PublicOnly(httpx.MockTransport(fake.handle))
+    monkeypatch.setattr(page_opener, "PublicOnly", lambda: guarded)
+    return fake
 
 
 @pytest.fixture
@@ -581,6 +605,149 @@ def test_the_server_instructions_name_the_new_tools():
     assert "multi_search" not in mcp_server.mcp.instructions
 
 
+WORDS = "Version 26.15.1 came out on 17 December. " * 8
+
+
+def page(words=WORDS, status=200, **headers):
+    body = f"<html><head><title>Releases</title></head><body><p>{words}</p></body></html>"
+    return says(status, html=body, headers=headers)
+
+
+def test_a_page_that_opens_is_read_as_it_is_now(upstreams, site):
+    site.answer = page()
+    upstreams.answers["tavily"] = extracted("Version 26.14.0 is the newest.")
+    assert read() == {
+        "url": PAGE,
+        "copy": "live",
+        "text": WORDS.strip(),
+        "truncated": False,
+    }
+    assert upstreams.requests == []
+
+
+@pytest.mark.parametrize("kind", ["text/plain; charset=utf-8", "text/markdown", "application/json"])
+def test_a_plain_text_file_is_read_as_it_is_now(upstreams, site, kind):
+    site.answer = says(content=f"# 2.0.41\n\n  {WORDS}".encode(), headers={"content-type": kind})
+    out = read()
+    assert (out["copy"], out["text"]) == ("live", f"# 2.0.41\n\n  {WORDS}")
+    assert upstreams.requests == []
+
+
+def test_a_short_page_is_kept_unless_the_stored_copy_says_more(upstreams, site):
+    site.answer = page("Version 26.15.1.")
+    upstreams.answers["tavily"] = says(500)
+    assert (read()["copy"], read()["text"]) == ("live", "Version 26.15.1.")
+    upstreams.answers["tavily"] = extracted("26.14.0")
+    assert read()["copy"] == "live"
+    upstreams.answers["tavily"] = extracted(WORDS)
+    assert read()["copy"] == "stored"
+
+
+def test_a_page_cut_while_loading_says_so(monkeypatch, site):
+    monkeypatch.setattr(page_opener, "PAGE_BYTES", 5_000)
+    site.answer = page(WORDS * 40)
+    out = read()
+    assert (out["copy"], out["truncated"]) == ("live", True)
+
+
+def test_a_page_too_slow_to_parse_says_so(monkeypatch, site):
+    clock = iter([0.0, 0.0])
+    slow = SimpleNamespace(monotonic=lambda: next(clock, 60.0))
+    monkeypatch.setattr(page_opener, "time", slow)
+    site.answer = page(WORDS + "<i></i>" * 10_000 + "The end.")
+    out = read()
+    assert (out["copy"], out["text"], out["truncated"]) == ("live", WORDS.strip(), True)
+
+
+def test_a_text_file_loses_its_null_characters(site):
+    site.answer = says(content=f"a\0b {WORDS}".encode(), headers={"content-type": "text/plain"})
+    assert read()["text"] == f"ab {WORDS}"
+
+
+def test_an_image_past_a_sign_in_never_goes_to_tavily(upstreams, site):
+    hops = iter(["https://login.example.org/", "https://pages.example.org/me.png"])
+
+    def answer(request):
+        if place := next(hops, None):
+            return says(302, headers={"location": place})(request)
+        return says(content=b"\x89PNG", headers={"content-type": "image/png"})(request)
+
+    site.answer = answer
+    with pytest.raises(ToolError, match="no readable text"):
+        read()
+    assert upstreams.requests == []
+
+
+def test_a_fault_while_opening_is_a_tool_error(monkeypatch, upstreams):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(page_opener, "open_page", broken)
+    with pytest.raises(ToolError, match="could not be read") as failed:
+        read()
+    assert "secret" not in str(failed.value)
+    assert upstreams.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer", [says(403), says(503), page("Loading…"), says(content=b"%PDF-1.7")]
+)
+def test_a_page_that_does_not_open_comes_from_the_stored_copy(upstreams, site, answer):
+    site.answer = answer
+    upstreams.answers["tavily"] = extracted("The stored words.")
+    out = read()
+    assert (out["copy"], out["text"]) == ("stored", "The stored words.")
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (says(404), "no such page"),
+        (says(401), "sign-in"),
+        (says(302, headers={"location": "http://10.0.0.7/"}), "not opened from here"),
+        (says(302, headers={"location": "https://login.example.org/"}), "sign-in"),
+    ],
+    ids=["missing", "refused", "private", "sign-in"],
+)
+def test_tavily_is_never_asked_for_a_missing_or_private_page(upstreams, site, answer, reason):
+    first = []
+
+    def once(request):
+        if first:
+            return page("Sign in to go on.")(request)
+        first.append(request)
+        return answer(request)
+
+    site.answer = once
+    with pytest.raises(ToolError, match=reason):
+        read()
+    assert upstreams.requests == []
+
+
+def test_a_page_past_a_sign_in_never_goes_to_tavily(upstreams, site):
+    hops = iter(["https://login.example.org/", "https://pages.example.org/mine"])
+
+    def answer(request):
+        place = next(hops, None)
+        return (says(302, headers={"location": place}) if place else page("Hi."))(request)
+
+    site.answer = answer
+    assert (read()["text"], upstreams.requests) == ("Hi.", [])
+
+
+def test_a_page_cut_at_a_line_break_still_says_so(site):
+    limit = mcp_server._PAGE_CHARS
+    site.answer = page("a" * limit + "<br>" + "b" * 50)
+    out = read()
+    assert (out["text"], out["truncated"]) == ("a" * limit, True)
+
+
+def test_a_long_live_page_is_cut_and_says_so(site):
+    site.answer = page("0123456789 " * 5_000)
+    out = read()
+    assert (len(out["text"]), out["truncated"]) == (mcp_server._PAGE_CHARS, True)
+
+
 def test_read_page_returns_the_text_tavily_extracts(upstreams):
     upstreams.answers["tavily"] = extracted("The page's words.")
     out = read()
@@ -665,18 +832,18 @@ REFUSED = [
 
 
 @pytest.mark.parametrize("url", REFUSED)
-def test_the_route_refuses_an_address_and_sends_tavily_nothing(api, upstreams, dns, url):
+def test_the_route_refuses_an_address_and_asks_nobody(api, upstreams, site, dns, url):
     dns.update(LOOKUPS)
     assert api.post("/search/web/fetch", json={"url": url}).status_code == 400
-    assert upstreams.requests == []
+    assert (upstreams.requests, site.asked) == ([], [])
 
 
 @pytest.mark.parametrize("url", REFUSED)
-def test_read_page_refuses_an_address_and_sends_tavily_nothing(upstreams, dns, url):
+def test_read_page_refuses_an_address_and_asks_nobody(upstreams, site, dns, url):
     dns.update(LOOKUPS)
     with pytest.raises(ToolError):
         read(url)
-    assert upstreams.requests == []
+    assert (upstreams.requests, site.asked) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -691,7 +858,7 @@ def test_a_name_that_cannot_be_looked_up_is_not_sent_to_tavily(api, upstreams, d
 
 
 @pytest.mark.parametrize("url", [PAGE, "http://example.org/", "HTTPS://Example.org/a?b=1"])
-def test_a_public_address_is_sent_to_tavily(api, upstreams, url):
+def test_a_public_address_that_does_not_open_is_sent_to_tavily(api, upstreams, url):
     upstreams.answers["tavily"] = extracted("words")
     assert api.post("/search/web/fetch", json={"url": url}).status_code == 200
     assert read(url)["text"] == "words"

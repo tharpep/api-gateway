@@ -1,5 +1,6 @@
-"""Search endpoints: sources found by kind, Tavily web search and URL extraction."""
+"""Search endpoints: sources found by kind, Tavily web search, and page reading."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from app.routers.multi_search.models import AggregateSearchRequest
 from app.routers.multi_search.router import aggregate_search
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 TAVILY_API = "https://api.tavily.com"
 OPENALEX_API = "https://api.openalex.org/works"
@@ -273,6 +275,57 @@ async def _require_public(url: str) -> None:
         raise HTTPException(400, "There is no such site") from None
     except page_opener.NotAllowed:
         raise HTTPException(400, "Only public http and https addresses can be read") from None
+
+
+def _refusal(page: page_opener.Page) -> str | None:
+    if page.state == "missing":
+        return "the site says there is no such page"
+    if page.state == "not_allowed":
+        return "it leads to an address that is not opened from here"
+    if page.state == "blocked" and not page.may_ask_reader:
+        return "it asks for a sign-in, or its address could not be looked up"
+    return None
+
+
+async def read(url: str, most: int) -> dict:
+    """One public page as it is now, or Tavily's stored copy when the site does not show it."""
+    url = url.strip()
+    await _require_public(url)
+    try:
+        page = await page_opener.open_page(url, want_picture=False, most=most + 2)
+    except Exception as exc:
+        logger.exception("A page could not be read")
+        raise HTTPException(502, "The page could not be read") from exc
+    if refusal := _refusal(page):
+        raise HTTPException(502, f"Could not read the page: {refusal}")
+    live = {
+        "copy": "live",
+        "text": page.words[:most],
+        "truncated": len(page.words) > most or not page.whole,
+    }
+    if len(page.words) >= page_opener.THIN_WORDS or (page.words and not page.may_ask_reader):
+        return live
+    if not page.may_ask_reader:
+        raise HTTPException(502, "Could not read the page: it has no readable text")
+    try:
+        text = await _stored(url)
+    except HTTPException:
+        if page.words:
+            return live
+        raise
+    if len(text) <= len(page.words):
+        return live
+    return {"copy": "stored", "text": text[:most], "truncated": len(text) > most}
+
+
+async def _stored(url: str) -> str:
+    data = await extract(url)
+    text = next((page.get("raw_content") for page in data["results"]), None)
+    if text:
+        return text
+    failed = next(iter(data.get("failed_results") or []), {})
+    reason = failed.get("error") or "it has no readable text"
+    raise HTTPException(502, f"Could not read the page: {reason}")
 
 
 async def extract(url: str) -> dict:

@@ -176,6 +176,8 @@ def test_the_read_endpoint_reads_a_public_page_and_refuses_an_internal_one(
     monkeypatch.setattr(http_client, "_client", client)
     monkeypatch.setattr(settings, "tavily_api_key", "tavily-test-secret")
     monkeypatch.setattr(page_opener, "_resolve", resolve)
+    blocked = httpx.MockTransport(lambda _: httpx.Response(403, stream=httpx.ByteStream(b"")))
+    monkeypatch.setattr(page_opener, "PublicOnly", lambda: blocked)
 
     def read(url: str) -> dict:
         return _rpc(gateway, "/mcp-read", "tools/call", name="read_page", arguments={"url": url})

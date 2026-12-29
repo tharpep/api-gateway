@@ -85,7 +85,8 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `DELETE /kb` — clear entire KB index
 - `search.py` — sources and page text:
   - `POST /search/find` (`{query, kind, max_results, since, sites}`) — `kind` is `papers` (OpenAlex, no key), `docs` (Tavily limited to `DOCS_SITES`, or to `sites`), `news` (the multi-search aggregate, the only kind `since` narrows) or `web` (Tavily). One result shape; an upstream failure is a 502 or 504 that names the source.
-  - `POST /search/web`, `POST /search/web/fetch` — raw Tavily search and extraction. Extraction refuses anything but a public http or https address (`page_opener.require_public`).
+  - `POST /search/web`, `POST /search/web/fetch` — raw Tavily search and extraction. Extraction refuses anything but a public http or https address (`page_opener.require_public`), and its copy of a page can be weeks old.
+  - `read` is what the MCP tool `read_page` uses: it opens the page directly through `page_opener`, and asks Tavily only when the site blocks it or shows almost no text. `copy` says `live` or `stored`.
 - `journal.py` — daily contributions log backed by Postgres `journal_entries`. Two-level taxonomy: `category` (`career` | `personal`, defaults to `career`) and `subcategory` (free-form, e.g. `eli-lilly`). Schema is owned by `app/migrations/`.
   - `GET /journal/entries` — list with filters `category`, `subcategory`, `tag`, `q` (ILIKE on title+body), `start_date`, `end_date`, `limit`, `cursor`. Returns `{entries, next_cursor}`. `project=` accepted as deprecated alias for `subcategory`.
   - `GET /journal/entries/{id}`, `POST /journal/entries`, `PATCH /journal/entries/{id}`, `DELETE /journal/entries/{id}`

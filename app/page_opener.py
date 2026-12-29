@@ -48,6 +48,7 @@ _CHARSETS = re.compile(
     r"|iso-2022-jp",
     re.IGNORECASE,
 )
+_PLAIN = re.compile(r"text/|application/([\w.-]+\+)?json\b")
 _PORTS = {None, 80, 443}
 _PRIVATE_NAMES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".home.arpa")
 _NUMBER = re.compile(r"\d+|0x[0-9a-f]*")
@@ -101,6 +102,7 @@ class Page:
     line: str = ""
     words: str = ""
     picture: bytes | None = None
+    whole: bool = True
     # Never True for a page that asked for a sign-in: its address may be private.
     may_ask_reader: bool = True
 
@@ -271,9 +273,9 @@ class _Reader(HTMLParser):
         if self._inside:
             self._main.append(text)
 
-    def words(self) -> str:
-        body = tidy_words("".join(self._main))
-        return body if len(body) >= THIN_WORDS else tidy_words("".join(self._all))
+    def words(self, most: int) -> str:
+        body = tidy_words("".join(self._main), most)
+        return body if len(body) >= THIN_WORDS else tidy_words("".join(self._all), most)
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -281,9 +283,9 @@ def _one_line(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def tidy_words(text: str) -> str:
+def tidy_words(text: str, most: int = WORDS_CHARS) -> str:
     lines = (" ".join(line.split()) for line in text.splitlines())
-    return "\n".join(line for line in lines if line)[:WORDS_CHARS].rstrip()
+    return "\n".join(line for line in lines if line)[:most].rstrip()
 
 
 def _plain(name: str) -> str:
@@ -325,21 +327,24 @@ def _decoded(body: bytes, content_type: str) -> str:
         return body.decode("utf-8", errors="replace")
 
 
-def _parsed(body: bytes, content_type: str) -> tuple[_Reader, str]:
-    """What a page holds and its words, as far as it can be read in READ_SECONDS."""
+def _parsed(body: bytes, content_type: str, most: int) -> tuple[_Reader, str, bool]:
+    """What a page holds, its words, and whether READ_SECONDS was enough for all of it."""
     page = _decoded(body, content_type)
     reader = _Reader()
     until = time.monotonic() + READ_SECONDS
+    done = False
     try:
         for at in range(0, len(page), 50_000):
             if time.monotonic() > until:
                 break
             reader.feed(page[at : at + 50_000])
         # Never call reader.close(): it rescans every unclosed tag, which takes minutes.
+        else:
+            done = True
         reader.feed("<p>")
     except AssertionError:
         logger.info("A page's markup could not be read to its end")
-    return reader, reader.words()
+    return reader, reader.words(most), done
 
 
 def _file_name(url: str) -> str:
@@ -413,7 +418,9 @@ def _passed_sign_in(hops: list[str]) -> bool:
     )
 
 
-async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str]) -> Page:
+async def _read(
+    client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str], most: int
+) -> Page:
     async with asyncio.timeout(OPEN_SECONDS):
         response, body, whole = await _get(client, url, PAGE_BYTES, hops)
     if response.status_code in _NOT_THERE:
@@ -422,15 +429,18 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
         return Page("blocked", may_ask_reader=False)
     final = str(response.url)
     kind = response.headers.get("content-type", "").lower()
+    may_ask = not _passed_sign_in(hops)
     failed = response.status_code >= 400
     if kind.startswith("image/") and not failed:
         shown = whole and want_picture and body.startswith(_IMAGE_STARTS)
-        return Page("ok", title=_file_name(final), picture=body if shown else None)
+        picture = body if shown else None
+        return Page("ok", _file_name(final), picture=picture, may_ask_reader=may_ask)
     looks_html = body.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
     if "html" not in kind and not looks_html and not failed:
-        return Page("ok", title=_file_name(final))
+        words = _decoded(body, kind).replace("\0", "")[:most] if _PLAIN.match(kind) else ""
+        return Page("ok", _file_name(final), words=words, whole=whole, may_ask_reader=may_ask)
 
-    reader, words = await asyncio.to_thread(_parsed, body, kind)
+    reader, words, done = await asyncio.to_thread(_parsed, body, kind, most)
     meta = reader.meta
     site = meta.get("og:site_name", "")
     title = tidy_title(meta.get("og:title") or reader.title, final, site)
@@ -440,14 +450,17 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
     described = ("og:description", "description", "twitter:description")
     line = _one_line(next((meta[k] for k in described if k in meta), ""), LINE_CHARS)
     if failed or looks_blocked(title, line, words, final, site):
-        return Page("blocked", may_ask_reader=not _passed_sign_in(hops))
+        return Page("blocked", may_ask_reader=may_ask)
     image = next((meta[k] for k in ("og:image", "twitter:image") if k in meta), "")
     picture = await _picture(client, final, image) if image and want_picture else None
-    return Page("ok", title, line, words, picture)
+    return Page("ok", title, line, words, picture, whole and done, may_ask)
 
 
 async def open_page(
-    url: str, want_picture: bool = True, transport: httpx.AsyncBaseTransport | None = None
+    url: str,
+    want_picture: bool = True,
+    transport: httpx.AsyncBaseTransport | None = None,
+    most: int = WORDS_CHARS,
 ) -> Page:
     """Open one address. `missing` means not there; any other trouble is `blocked`."""
     async with httpx.AsyncClient(
@@ -459,7 +472,7 @@ async def open_page(
     ) as client:
         hops: list[str] = []
         try:
-            return await _read(client, url, want_picture, hops)
+            return await _read(client, url, want_picture, hops, most)
         except NotLookedUp:
             return Page("blocked", may_ask_reader=False)
         except (NotAllowed, httpx.InvalidURL, httpx.UnsupportedProtocol):
