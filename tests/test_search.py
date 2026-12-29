@@ -122,6 +122,29 @@ def dns(monkeypatch):
     return table
 
 
+class Site:
+    """The page's own site, which refuses robots until told otherwise."""
+
+    def __init__(self):
+        self.asked: list[str] = []
+        self.answer = says(403, text="Forbidden")
+
+    def handle(self, request):
+        self.asked.append(request.headers["host"])
+        answer = self.answer(request)
+        return httpx.Response(
+            answer.status_code, headers=answer.headers, stream=httpx.ByteStream(answer.content)
+        )
+
+
+@pytest.fixture(autouse=True)
+def site(monkeypatch):
+    fake = Site()
+    guarded = page_opener.PublicOnly(httpx.MockTransport(fake.handle))
+    monkeypatch.setattr(page_opener, "PublicOnly", lambda: guarded)
+    return fake
+
+
 @pytest.fixture
 def api(upstreams):
     return TestClient(app, headers={"X-API-Key": KEY})
@@ -581,6 +604,67 @@ def test_the_server_instructions_name_the_new_tools():
     assert "multi_search" not in mcp_server.mcp.instructions
 
 
+WORDS = "Version 26.15.1 came out on 17 December. " * 8
+
+
+def page(words=WORDS, status=200, **headers):
+    body = f"<html><head><title>Releases</title></head><body><p>{words}</p></body></html>"
+    return says(status, html=body, headers=headers)
+
+
+def test_a_page_that_opens_is_read_as_it_is_now(api, upstreams, site):
+    site.answer = page()
+    upstreams.answers["tavily"] = extracted("Version 26.14.0 is the newest.")
+    out = read()
+    assert (out["copy"], out["text"]) == ("live", WORDS.strip())
+    body = api.post("/search/web/fetch", json={"url": PAGE}).json()
+    [found] = body["results"]
+    assert (body["copy"], found["url"], found["title"]) == ("live", PAGE, "Releases")
+    assert found["raw_content"] == WORDS.strip()
+    assert upstreams.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer", [says(403), says(503), page("Loading…"), says(content=b"%PDF-1.7")]
+)
+def test_a_page_that_does_not_open_comes_from_the_stored_copy(upstreams, site, answer):
+    site.answer = answer
+    upstreams.answers["tavily"] = extracted("The stored words.")
+    out = read()
+    assert (out["copy"], out["text"]) == ("stored", "The stored words.")
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (says(404), "no such page"),
+        (says(401), "sign-in"),
+        (says(302, headers={"location": "http://10.0.0.7/"}), "not public"),
+        (says(302, headers={"location": "https://login.example.org/"}), "sign-in"),
+    ],
+    ids=["missing", "refused", "private", "sign-in"],
+)
+def test_tavily_is_never_asked_for_a_missing_or_private_page(upstreams, site, answer, reason):
+    first = []
+
+    def once(request):
+        if first:
+            return page("Sign in to go on.")(request)
+        first.append(request)
+        return answer(request)
+
+    site.answer = once
+    with pytest.raises(ToolError, match=reason):
+        read()
+    assert upstreams.requests == []
+
+
+def test_a_long_live_page_is_cut_and_says_so(site):
+    site.answer = page("0123456789 " * 5_000)
+    out = read()
+    assert (len(out["text"]), out["truncated"]) == (mcp_server._PAGE_CHARS, True)
+
+
 def test_read_page_returns_the_text_tavily_extracts(upstreams):
     upstreams.answers["tavily"] = extracted("The page's words.")
     out = read()
@@ -665,18 +749,18 @@ REFUSED = [
 
 
 @pytest.mark.parametrize("url", REFUSED)
-def test_the_route_refuses_an_address_and_sends_tavily_nothing(api, upstreams, dns, url):
+def test_the_route_refuses_an_address_and_asks_nobody(api, upstreams, site, dns, url):
     dns.update(LOOKUPS)
     assert api.post("/search/web/fetch", json={"url": url}).status_code == 400
-    assert upstreams.requests == []
+    assert (upstreams.requests, site.asked) == ([], [])
 
 
 @pytest.mark.parametrize("url", REFUSED)
-def test_read_page_refuses_an_address_and_sends_tavily_nothing(upstreams, dns, url):
+def test_read_page_refuses_an_address_and_asks_nobody(upstreams, site, dns, url):
     dns.update(LOOKUPS)
     with pytest.raises(ToolError):
         read(url)
-    assert upstreams.requests == []
+    assert (upstreams.requests, site.asked) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -691,7 +775,7 @@ def test_a_name_that_cannot_be_looked_up_is_not_sent_to_tavily(api, upstreams, d
 
 
 @pytest.mark.parametrize("url", [PAGE, "http://example.org/", "HTTPS://Example.org/a?b=1"])
-def test_a_public_address_is_sent_to_tavily(api, upstreams, url):
+def test_a_public_address_that_does_not_open_is_sent_to_tavily(api, upstreams, url):
     upstreams.answers["tavily"] = extracted("words")
     assert api.post("/search/web/fetch", json={"url": url}).status_code == 200
     assert read(url)["text"] == "words"

@@ -1,4 +1,4 @@
-"""Search endpoints: sources found by kind, Tavily web search and URL extraction."""
+"""Search endpoints: sources found by kind, Tavily web search and page reading."""
 
 from datetime import UTC, datetime
 from typing import Literal
@@ -22,6 +22,7 @@ OPENALEX_FIELDS = "id,doi,display_name,publication_date,primary_location,abstrac
 USER_AGENT = "api-gateway"
 SNIPPET_CHARS = 300
 MAX_RESULTS = 20
+READ_CHARS = 100_000
 MAX_SITES = 300
 NEWS_READ = 25
 
@@ -258,8 +259,8 @@ async def web_search(body: WebSearchRequest):
 
 @router.post("/web/fetch")
 async def fetch_url(body: FetchUrlRequest):
-    """Fetch and extract the readable text content from a specific URL via Tavily."""
-    return await extract(body.url)
+    """The readable text of one public page, in Tavily's shape, with `copy` live or stored."""
+    return await read(body.url)
 
 
 async def _require_public(url: str) -> None:
@@ -273,6 +274,25 @@ async def _require_public(url: str) -> None:
         raise HTTPException(400, "There is no such site") from None
     except page_opener.NotAllowed:
         raise HTTPException(400, "Only public http and https addresses can be read") from None
+
+
+async def read(url: str) -> dict:
+    """One public page as it is now, or Tavily's stored copy when it does not open directly."""
+    url = url.strip()
+    await _require_public(url)
+    page = await page_opener.open_page(url, want_picture=False, most=READ_CHARS)
+    if page.state == "ok" and len(page.words) >= page_opener.THIN_WORDS:
+        found = {"url": url, "title": page.title, "raw_content": page.words}
+        return {"results": [found], "failed_results": [], "copy": "live"}
+    refusal = {
+        "missing": "the site says there is no such page",
+        "not_allowed": "it leads to an address that is not public",
+    }.get(page.state)
+    if not refusal and not page.may_ask_reader:
+        refusal = "it asks for a sign-in"
+    if refusal:
+        return {"results": [], "failed_results": [{"url": url, "error": refusal}], "copy": "live"}
+    return await extract(url) | {"copy": "stored"}
 
 
 async def extract(url: str) -> dict:

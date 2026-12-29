@@ -271,9 +271,9 @@ class _Reader(HTMLParser):
         if self._inside:
             self._main.append(text)
 
-    def words(self) -> str:
-        body = tidy_words("".join(self._main))
-        return body if len(body) >= THIN_WORDS else tidy_words("".join(self._all))
+    def words(self, most: int) -> str:
+        body = tidy_words("".join(self._main), most)
+        return body if len(body) >= THIN_WORDS else tidy_words("".join(self._all), most)
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -281,9 +281,9 @@ def _one_line(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def tidy_words(text: str) -> str:
+def tidy_words(text: str, most: int = WORDS_CHARS) -> str:
     lines = (" ".join(line.split()) for line in text.splitlines())
-    return "\n".join(line for line in lines if line)[:WORDS_CHARS].rstrip()
+    return "\n".join(line for line in lines if line)[:most].rstrip()
 
 
 def _plain(name: str) -> str:
@@ -325,7 +325,7 @@ def _decoded(body: bytes, content_type: str) -> str:
         return body.decode("utf-8", errors="replace")
 
 
-def _parsed(body: bytes, content_type: str) -> tuple[_Reader, str]:
+def _parsed(body: bytes, content_type: str, most: int) -> tuple[_Reader, str]:
     """What a page holds and its words, as far as it can be read in READ_SECONDS."""
     page = _decoded(body, content_type)
     reader = _Reader()
@@ -339,7 +339,7 @@ def _parsed(body: bytes, content_type: str) -> tuple[_Reader, str]:
         reader.feed("<p>")
     except AssertionError:
         logger.info("A page's markup could not be read to its end")
-    return reader, reader.words()
+    return reader, reader.words(most)
 
 
 def _file_name(url: str) -> str:
@@ -413,7 +413,9 @@ def _passed_sign_in(hops: list[str]) -> bool:
     )
 
 
-async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str]) -> Page:
+async def _read(
+    client: httpx.AsyncClient, url: str, want_picture: bool, hops: list[str], most: int
+) -> Page:
     async with asyncio.timeout(OPEN_SECONDS):
         response, body, whole = await _get(client, url, PAGE_BYTES, hops)
     if response.status_code in _NOT_THERE:
@@ -430,7 +432,7 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
     if "html" not in kind and not looks_html and not failed:
         return Page("ok", title=_file_name(final))
 
-    reader, words = await asyncio.to_thread(_parsed, body, kind)
+    reader, words = await asyncio.to_thread(_parsed, body, kind, most)
     meta = reader.meta
     site = meta.get("og:site_name", "")
     title = tidy_title(meta.get("og:title") or reader.title, final, site)
@@ -447,7 +449,10 @@ async def _read(client: httpx.AsyncClient, url: str, want_picture: bool, hops: l
 
 
 async def open_page(
-    url: str, want_picture: bool = True, transport: httpx.AsyncBaseTransport | None = None
+    url: str,
+    want_picture: bool = True,
+    transport: httpx.AsyncBaseTransport | None = None,
+    most: int = WORDS_CHARS,
 ) -> Page:
     """Open one address. `missing` means not there; any other trouble is `blocked`."""
     async with httpx.AsyncClient(
@@ -459,7 +464,7 @@ async def open_page(
     ) as client:
         hops: list[str] = []
         try:
-            return await _read(client, url, want_picture, hops)
+            return await _read(client, url, want_picture, hops, most)
         except NotLookedUp:
             return Page("blocked", may_ask_reader=False)
         except (NotAllowed, httpx.InvalidURL, httpx.UnsupportedProtocol):
