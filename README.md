@@ -24,7 +24,7 @@ Part of a personal AI ecosystem — see [sazed](https://github.com/tharpep/sazed
 | `/email` | Email read + draft | Gmail |
 | `/storage` | File storage (Drive KB subfolders) | Google Drive |
 | `/kb` | Knowledge base proxy | knowledge-base service |
-| `/search` | Web search + URL fetch | — |
+| `/search` | Find papers, docs, news or pages; URL fetch | Tavily, OpenAlex, news feeds |
 | `/github` | GitHub repos, issues, PRs, code | GitHub API |
 | `/sheets` | Google Sheets CRUD | Google Sheets |
 | `/atlas` | Atlas index and search | GitHub (public repo) |
@@ -49,7 +49,7 @@ When `API_KEY` is set, all routes except `/health` and `/docs` require a valid k
 - **Header:** `X-API-Key: <your-key>`
 - **Header:** `Authorization: Bearer <your-key>`
 
-If `API_KEY` is empty, no authentication is required (local dev). The MCP mount at `/mcp/` is the exception: it answers 503 until a key is set, and it serves only the Host headers listed in `MCP_ALLOWED_HOSTS` plus loopback addresses with a port.
+If `API_KEY` is empty, no authentication is required (local dev). The MCP mounts at `/mcp/` and `/mcp-read/` are the exception: they answer 503 until a key is set, and they serve only the Host headers listed in `MCP_ALLOWED_HOSTS` plus loopback addresses with a port.
 
 ## Deployment
 

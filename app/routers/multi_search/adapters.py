@@ -1,8 +1,9 @@
 """Per-platform async search adapters.
 
-Each adapter returns list[UnifiedResult] and degrades gracefully:
+Each adapter returns list[UnifiedResult]:
 - Missing credentials → return [] silently
-- HTTP/timeout errors → log warning, return []
+- HTTP/timeout errors → raise, so the caller can say which source did not answer
+  (custom RSS raises only when every feed fails)
 
 Timeouts: 15s per adapter (10s per feed for custom RSS).
 """
@@ -32,6 +33,15 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+def describe_failure(exc: BaseException) -> str:
+    """Why a source failed, leaving out its address, which can carry a key."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "timed out"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
+
+
 def _domain(url: str) -> str:
     try:
         return urlparse(url).netloc.removeprefix("www.")
@@ -48,9 +58,9 @@ def _trim(text: str | None, max_len: int = 500) -> str:
 
 
 def _to_iso(value: str | float | int | None) -> str:
-    """Convert various timestamp formats to ISO 8601."""
+    """Convert various timestamp formats to ISO 8601; empty when there is none to read."""
     if value is None:
-        return datetime.now(UTC).isoformat()
+        return ""
     if isinstance(value, int | float):
         return datetime.fromtimestamp(float(value), tz=UTC).isoformat()
     v = str(value).strip()
@@ -64,7 +74,7 @@ def _to_iso(value: str | float | int | None) -> str:
         return datetime.fromisoformat(v.replace("Z", "+00:00")).isoformat()
     except Exception:
         pass
-    return datetime.now(UTC).isoformat()
+    return ""
 
 
 def _since_ts(since: str | None) -> datetime | None:
@@ -107,18 +117,16 @@ async def search_hn(
     if since_dt:
         params["numericFilters"] = f"created_at_i>{int(since_dt.timestamp())}"
 
-    try:
-        resp = await get_client().get(
-            f"https://hn.algolia.com/api/v1/{endpoint}", params=params, timeout=15.0
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("HN adapter error: %s", exc)
-        return []
+    resp = await get_client().get(
+        f"https://hn.algolia.com/api/v1/{endpoint}", params=params, timeout=15.0
+    )
+    resp.raise_for_status()
+    hits = resp.json().get("hits")
+    if hits is None:
+        raise ValueError("Hacker News sent no list of hits")
 
     results = []
-    for hit in data.get("hits", []):
+    for hit in hits:
         url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID', '')}"
         ts = _to_iso(hit.get("created_at"))
         r = UnifiedResult(
@@ -150,18 +158,14 @@ async def search_google_news_rss(
     url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-US&gl=US&ceid=US:en"
     since_dt = _since_ts(since)
 
-    try:
-        resp = await get_client().get(url, follow_redirects=True, timeout=15.0)
-        resp.raise_for_status()
-        root = ElementTree.fromstring(resp.content)
-    except Exception as exc:
-        logger.warning("Google News RSS adapter error: %s", exc)
-        return []
+    resp = await get_client().get(url, follow_redirects=True, timeout=15.0)
+    resp.raise_for_status()
+    root = ElementTree.fromstring(resp.content)
 
     results = []
     channel = root.find("channel")
     if channel is None:
-        return []
+        raise ValueError("Google News sent no RSS channel")
 
     for item in channel.findall("item")[:max_results]:
         try:
@@ -225,18 +229,14 @@ async def search_gnews(
         except Exception:
             pass
 
-    try:
-        resp = await get_client().get(
-            "https://gnews.io/api/v4/search", params=params, timeout=15.0
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("GNews adapter error: %s", exc)
-        return []
+    resp = await get_client().get("https://gnews.io/api/v4/search", params=params, timeout=15.0)
+    resp.raise_for_status()
+    articles = resp.json().get("articles")
+    if articles is None:
+        raise ValueError("GNews sent no list of articles")
 
     results = []
-    for article in data.get("articles", []):
+    for article in articles:
         try:
             url = article.get("url", "")
             source = article.get("source", {})
@@ -286,12 +286,15 @@ CUSTOM_RSS_FEEDS: list[str] = [
 ]
 
 
+def _child(parent: ElementTree.Element, tag: str) -> ElementTree.Element | None:
+    """An Atom element's child, with or without the namespace."""
+    found = parent.find(f"{{{_ATOM_NS}}}{tag}")
+    return found if found is not None else parent.find(tag)
+
+
 def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> list[UnifiedResult]:
     results = []
-    try:
-        root = ElementTree.fromstring(content)
-    except Exception:
-        return []
+    root = ElementTree.fromstring(content)
 
     # Detect Atom vs RSS
     is_atom = root.tag == f"{{{_ATOM_NS}}}feed" or root.tag == "feed"
@@ -302,7 +305,7 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
             try:
 
                 def at(tag: str) -> str | None:
-                    el = entry.find(f"{{{_ATOM_NS}}}{tag}") or entry.find(tag)
+                    el = _child(entry, tag)
                     return el.text if el is not None else None
 
                 title = (at("title") or "").strip()
@@ -311,13 +314,13 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
                 if not matches_query(combined, query_terms):
                     continue
 
-                link_el = entry.find(f"{{{_ATOM_NS}}}link") or entry.find("link")
+                link_el = _child(entry, "link")
                 link = link_el.get("href", "") if link_el is not None else ""
                 updated = at("updated") or at("published") or ""
-                author_el = entry.find(f"{{{_ATOM_NS}}}author") or entry.find("author")
+                author_el = _child(entry, "author")
                 author = None
                 if author_el is not None:
-                    name_el = author_el.find(f"{{{_ATOM_NS}}}name") or author_el.find("name")
+                    name_el = _child(author_el, "name")
                     author = name_el.text if name_el is not None else None
 
                 r = UnifiedResult(
@@ -335,7 +338,7 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
     else:
         channel = root.find("channel")
         if channel is None:
-            return []
+            raise ValueError("the feed has no channel")
         for item in channel.findall("item"):
             try:
                 title = (item.findtext("title") or "").strip()
@@ -375,13 +378,9 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
 async def _fetch_one_rss(
     client: httpx.AsyncClient, feed_url: str, query_terms: list[str]
 ) -> list[UnifiedResult]:
-    try:
-        resp = await client.get(feed_url, follow_redirects=True, timeout=10.0)
-        resp.raise_for_status()
-        return _parse_rss_feed(resp.content, feed_url, query_terms)
-    except Exception as exc:
-        logger.warning("Custom RSS feed %s error: %s", feed_url, exc)
-        return []
+    resp = await client.get(feed_url, follow_redirects=True, timeout=10.0)
+    resp.raise_for_status()
+    return _parse_rss_feed(resp.content, feed_url, query_terms)
 
 
 async def search_custom_rss(
@@ -402,9 +401,15 @@ async def search_custom_rss(
     )
 
     all_results: list[UnifiedResult] = []
-    for batch in per_feed:
+    failures: list[BaseException] = []
+    for feed_url, batch in zip(feed_urls, per_feed):
         if isinstance(batch, list):
             all_results.extend(batch)
+        else:
+            logger.warning("Custom RSS feed %s error: %s", feed_url, describe_failure(batch))
+            failures.append(batch)
+    if len(failures) == len(feed_urls):
+        raise failures[0]
 
     # Apply since filter
     if since_dt:

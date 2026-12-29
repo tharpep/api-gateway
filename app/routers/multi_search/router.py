@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
@@ -16,6 +17,7 @@ from app.config import settings
 
 from .adapters import (
     CUSTOM_RSS_FEEDS,
+    describe_failure,
     fetch_fact_checks,
     search_custom_rss,
     search_gnews,
@@ -39,6 +41,15 @@ router = APIRouter()
 _DIVERSITY_CAP = 0.40  # no single platform exceeds this fraction
 
 
+async def _or_empty(platform: str, search: Awaitable[list[UnifiedResult]]) -> list[UnifiedResult]:
+    """One platform's results, or none when it does not answer."""
+    try:
+        return await search
+    except Exception as exc:
+        logger.warning("Platform %s error: %s", platform, describe_failure(exc))
+        return []
+
+
 # ---------------------------------------------------------------------------
 # Individual platform endpoints
 # ---------------------------------------------------------------------------
@@ -46,11 +57,14 @@ _DIVERSITY_CAP = 0.40  # no single platform exceeds this fraction
 
 @router.post("/hn")
 async def search_hn_endpoint(body: PlatformSearchRequest) -> PlatformSearchResponse:
-    results = await search_hn(
-        query=body.query,
-        max_results=body.max_results,
-        sort=body.sort,
-        since=body.since,
+    results = await _or_empty(
+        "hn",
+        search_hn(
+            query=body.query,
+            max_results=body.max_results,
+            sort=body.sort,
+            since=body.since,
+        ),
     )
     return PlatformSearchResponse(
         query=body.query,
@@ -62,10 +76,13 @@ async def search_hn_endpoint(body: PlatformSearchRequest) -> PlatformSearchRespo
 
 @router.post("/google-news-rss")
 async def search_google_news_rss_endpoint(body: PlatformSearchRequest) -> PlatformSearchResponse:
-    results = await search_google_news_rss(
-        query=body.query,
-        max_results=body.max_results,
-        since=body.since,
+    results = await _or_empty(
+        "google_news_rss",
+        search_google_news_rss(
+            query=body.query,
+            max_results=body.max_results,
+            since=body.since,
+        ),
     )
     return PlatformSearchResponse(
         query=body.query,
@@ -79,11 +96,14 @@ async def search_google_news_rss_endpoint(body: PlatformSearchRequest) -> Platfo
 async def search_gnews_endpoint(body: PlatformSearchRequest) -> PlatformSearchResponse:
     if not settings.gnews_api_key:
         raise HTTPException(503, "GNews API key not configured")
-    results = await search_gnews(
-        query=body.query,
-        max_results=body.max_results,
-        sort=body.sort,
-        since=body.since,
+    results = await _or_empty(
+        "gnews",
+        search_gnews(
+            query=body.query,
+            max_results=body.max_results,
+            sort=body.sort,
+            since=body.since,
+        ),
     )
     return PlatformSearchResponse(
         query=body.query,
@@ -97,10 +117,13 @@ async def search_gnews_endpoint(body: PlatformSearchRequest) -> PlatformSearchRe
 async def search_rss_endpoint(body: PlatformSearchRequest) -> PlatformSearchResponse:
     if not CUSTOM_RSS_FEEDS:
         raise HTTPException(503, "No custom RSS feeds configured")
-    results = await search_custom_rss(
-        query=body.query,
-        max_results=body.max_results,
-        since=body.since,
+    results = await _or_empty(
+        "rss",
+        search_custom_rss(
+            query=body.query,
+            max_results=body.max_results,
+            since=body.since,
+        ),
     )
     return PlatformSearchResponse(
         query=body.query,
@@ -152,11 +175,7 @@ def _bucket_results(results: list[UnifiedResult]) -> dict[str, list[int]]:
 @router.post("/aggregate")
 async def aggregate_search(body: AggregateSearchRequest) -> AggregateSearchResponse:
     # 1. Resolve platforms
-    requested = (
-        set(body.platforms)
-        if body.platforms
-        else {"hn", "google_news_rss", "gnews", "rss"}
-    )
+    requested = set(body.platforms) if body.platforms else {"hn", "google_news_rss", "gnews", "rss"}
 
     # GNews unavailable → auto-add google_news_rss as fallback
     if "gnews" in requested and not settings.gnews_api_key:
@@ -198,10 +217,14 @@ async def aggregate_search(body: AggregateSearchRequest) -> AggregateSearchRespo
     # 3. Collect + merge
     all_results: list[UnifiedResult] = []
     sources_queried = list(active)
+    failed_sources: dict[str, str] = {}
 
     for platform, result_or_exc in zip(active, platform_results):
         if isinstance(result_or_exc, Exception):
-            logger.warning("Platform %s error during aggregate: %s", platform, result_or_exc)
+            failed_sources[platform] = describe_failure(result_or_exc)
+            logger.warning(
+                "Platform %s error during aggregate: %s", platform, failed_sources[platform]
+            )
             continue
         all_results.extend(result_or_exc)
 
@@ -210,9 +233,7 @@ async def aggregate_search(body: AggregateSearchRequest) -> AggregateSearchRespo
     # "release" clusters unrelated stories together.
     terms = query_terms(body.query)
     before = len(all_results)
-    all_results = [
-        r for r in all_results if matches_query(f"{r.title} {r.content_snippet}", terms)
-    ]
+    all_results = [r for r in all_results if matches_query(f"{r.title} {r.content_snippet}", terms)]
     if before != len(all_results):
         logger.debug("aggregate: dropped %d off-topic results", before - len(all_results))
 
@@ -261,4 +282,5 @@ async def aggregate_search(body: AggregateSearchRequest) -> AggregateSearchRespo
         temporal_buckets=_bucket_results(all_results),
         source_distribution=source_distribution,
         corroboration_clusters=clusters,
+        failed_sources=failed_sources,
     )

@@ -57,7 +57,11 @@ ENDPOINTS = [
     EndpointInfo(path="/storage", description="Drive files and folders", provider="Google Drive"),
     EndpointInfo(path="/sheets", description="Spreadsheets", provider="Google Sheets"),
     EndpointInfo(path="/places", description="Place search and details", provider="Google Maps"),
-    EndpointInfo(path="/search", description="Web search and page fetch", provider="Tavily"),
+    EndpointInfo(
+        path="/search",
+        description="Find papers, docs, news or pages, and fetch a page",
+        provider="Tavily, OpenAlex, news feeds",
+    ),
     EndpointInfo(
         path="/multi-search",
         description="News and social search with bias signals",
@@ -77,6 +81,7 @@ ENDPOINTS = [
         path="/homelab", description="Host, containers, service health", provider="Proxmox"
     ),
     EndpointInfo(path="/mcp", description="MCP tools for Claude and agy"),
+    EndpointInfo(path="/mcp-read", description="MCP tools that only search and read web pages"),
     EndpointInfo(path="/context", description="Aggregated context snapshot (stub)"),
     EndpointInfo(path="/webhooks", description="Webhook ingestion (stub)"),
 ]
