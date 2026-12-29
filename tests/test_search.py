@@ -612,15 +612,58 @@ def page(words=WORDS, status=200, **headers):
     return says(status, html=body, headers=headers)
 
 
-def test_a_page_that_opens_is_read_as_it_is_now(api, upstreams, site):
+def test_a_page_that_opens_is_read_as_it_is_now(upstreams, site):
     site.answer = page()
     upstreams.answers["tavily"] = extracted("Version 26.14.0 is the newest.")
+    assert read() == {
+        "url": PAGE,
+        "copy": "live",
+        "text": WORDS.strip(),
+        "truncated": False,
+    }
+    assert upstreams.requests == []
+
+
+@pytest.mark.parametrize("kind", ["text/plain; charset=utf-8", "text/markdown", "application/json"])
+def test_a_plain_text_file_is_read_as_it_is_now(upstreams, site, kind):
+    site.answer = says(content=f"# 2.0.41\n\n  {WORDS}".encode(), headers={"content-type": kind})
     out = read()
-    assert (out["copy"], out["text"]) == ("live", WORDS.strip())
-    body = api.post("/search/web/fetch", json={"url": PAGE}).json()
-    [found] = body["results"]
-    assert (body["copy"], found["url"], found["title"]) == ("live", PAGE, "Releases")
-    assert found["raw_content"] == WORDS.strip()
+    assert (out["copy"], out["text"]) == ("live", f"# 2.0.41\n\n  {WORDS}")
+    assert upstreams.requests == []
+
+
+def test_a_short_page_is_kept_unless_the_stored_copy_says_more(upstreams, site):
+    site.answer = page("Version 26.15.1.")
+    upstreams.answers["tavily"] = says(500)
+    assert (read()["copy"], read()["text"]) == ("live", "Version 26.15.1.")
+    upstreams.answers["tavily"] = extracted("26.14.0")
+    assert read()["copy"] == "live"
+    upstreams.answers["tavily"] = extracted(WORDS)
+    assert read()["copy"] == "stored"
+
+
+def test_a_page_cut_while_loading_says_so(monkeypatch, site):
+    monkeypatch.setattr(page_opener, "PAGE_BYTES", 5_000)
+    site.answer = page(WORDS * 40)
+    out = read()
+    assert (out["copy"], out["truncated"]) == ("live", True)
+
+
+def test_a_page_too_slow_to_parse_says_so(monkeypatch, site):
+    monkeypatch.setattr(page_opener, "READ_SECONDS", 0)
+    monkeypatch.setattr(page_opener.time, "monotonic", iter(range(1_000)).__next__)
+    site.answer = page(WORDS * 40)
+    assert page_opener._parsed(site.answer(None).content, "text/html", 9)[2] is False
+
+
+def test_a_fault_while_opening_is_a_tool_error(monkeypatch, upstreams):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(page_opener, "open_page", broken)
+    with pytest.raises(ToolError, match="could not be read") as failed:
+        read()
+    assert "secret" not in str(failed.value)
     assert upstreams.requests == []
 
 
@@ -639,7 +682,7 @@ def test_a_page_that_does_not_open_comes_from_the_stored_copy(upstreams, site, a
     [
         (says(404), "no such page"),
         (says(401), "sign-in"),
-        (says(302, headers={"location": "http://10.0.0.7/"}), "not public"),
+        (says(302, headers={"location": "http://10.0.0.7/"}), "not opened from here"),
         (says(302, headers={"location": "https://login.example.org/"}), "sign-in"),
     ],
     ids=["missing", "refused", "private", "sign-in"],
@@ -657,6 +700,17 @@ def test_tavily_is_never_asked_for_a_missing_or_private_page(upstreams, site, an
     with pytest.raises(ToolError, match=reason):
         read()
     assert upstreams.requests == []
+
+
+def test_a_page_past_a_sign_in_never_goes_to_tavily(upstreams, site):
+    hops = iter(["https://login.example.org/", "https://pages.example.org/mine"])
+
+    def answer(request):
+        place = next(hops, None)
+        return (says(302, headers={"location": place}) if place else page("Hi."))(request)
+
+    site.answer = answer
+    assert (read()["text"], upstreams.requests) == ("Hi.", [])
 
 
 def test_a_long_live_page_is_cut_and_says_so(site):
