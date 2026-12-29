@@ -50,6 +50,7 @@ _CHARSETS = re.compile(
 )
 _PORTS = {None, 80, 443}
 _PRIVATE_NAMES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".home.arpa")
+_NUMBER = re.compile(r"\d+|0x[0-9a-f]*")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _WALL = re.compile(
     r"just a moment|security checkpoint|attention required|access (to this page )?(is |has been )?"
@@ -124,6 +125,24 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
+def public_name(host: str) -> str:
+    """A host as a resolver reads it; raises when its name alone shows it is not public."""
+    try:
+        name = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError as exc:
+        raise NotAllowed(host) from exc
+    if name.endswith(_PRIVATE_NAMES) or not ("." in name or ":" in name):
+        raise NotAllowed(host)
+    if ":" in name or _NUMBER.fullmatch(name.rpartition(".")[2]):
+        try:
+            public = is_public(name)
+        except ValueError as exc:
+            raise NotAllowed(host) from exc
+        if not public:
+            raise NotAllowed(host)
+    return name
+
+
 async def _resolve(host: str) -> list[str]:
     try:
         found = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -145,11 +164,9 @@ async def require_public(url: str) -> None:
         parts = urlsplit(url)
     except ValueError as exc:
         raise NotAllowed(url) from exc
-    host = (parts.hostname or "").rstrip(".")
-    if parts.scheme not in ("http", "https") or not host or "@" in parts.netloc:
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc:
         raise NotAllowed(url)
-    if host.endswith(_PRIVATE_NAMES):
-        raise NotAllowed(host)
+    host = public_name(parts.hostname or "")
     addresses = await _resolve(host)
     if not addresses or not all(map(is_public, addresses)):
         raise NotAllowed(host)

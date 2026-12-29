@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp.exceptions import ToolError
 
-from app import activity, http_client, mcp_server, page_opener
+from app import activity, http_client, main, mcp_server, page_opener
 from app.config import settings
 from app.main import app
 from app.routers import search
@@ -277,6 +277,40 @@ def test_an_empty_sites_list_does_not_open_docs_to_the_whole_web(api, upstreams,
     assert upstreams.tavily_body()["include_domains"] == list(search.DOCS_SITES)
 
 
+@pytest.mark.parametrize(
+    "site",
+    [
+        "nas.lan",
+        "NAS.LAN.",
+        "https://nas.lan/admin",
+        "nas.lan:8000/admin",
+        "*.lan",
+        "box.example-tailnet.ts.net",
+        "box.example-tailnet.ts\u3002net",
+        "192.168.1.1",
+        "010.0.0.5",
+        "[fd00::1]",
+        "localhost",
+        "shortname",
+        "one.example.org,nas.lan",
+        "nas.lan,one.example.org",
+        "http://[",
+    ],
+)
+@pytest.mark.parametrize("kind", ["docs", "web"])
+def test_a_private_site_is_refused_and_never_sent(api, upstreams, kind, site):
+    assert find(api, kind, sites=["one.example.org", site]).status_code == 422
+    assert upstreams.requests == []
+
+
+@pytest.mark.parametrize(
+    "site", ["one.example.org", "https://one.example.org/docs", "one.example.org/docs", "*.edu.au"]
+)
+def test_a_public_site_is_sent_as_given(api, upstreams, site):
+    find(api, "web", sites=[site])
+    assert upstreams.tavily_body()["include_domains"] == [site]
+
+
 def test_more_sites_than_tavily_takes_are_refused(api, upstreams):
     sites = [f"s{n}.example.org" for n in range(301)]
     assert find(api, "web", sites=sites).status_code == 422
@@ -313,6 +347,26 @@ def test_a_news_item_with_no_date_has_none(api, upstreams):
     upstreams.answers["google_news_rss"] = feed(("handheld undated", None))
     [result] = find(api, "news").json()["results"]
     assert result["published"] is None
+
+
+def test_an_atom_feed_is_read(api, upstreams):
+    entry = (
+        "<entry><title>handheld review</title><link href='https://news.example.org/a'/>"
+        "<updated>2026-12-20T10:00:00Z</updated><summary>small</summary></entry>"
+    )
+    atom = f"<feed xmlns='http://www.w3.org/2005/Atom'>{entry}</feed>"
+    upstreams.answers["rss"] = says(content=atom.encode())
+    [result] = find(api, "news", max_results=1).json()["results"]
+    assert (result["title"], result["url"]) == ("handheld review", "https://news.example.org/a")
+    assert result["published"].startswith("2026-12-20")
+
+
+def test_error_tracking_never_sends_local_variables(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(main.settings, "sentry_dsn", "https://key@errors.example.org/1")
+    monkeypatch.setattr(main.sentry_sdk, "init", lambda **options: sent.update(options))
+    main._configure_sentry()
+    assert sent["include_local_variables"] is False
 
 
 def test_news_keeps_what_answered_and_names_what_did_not(api, upstreams):
@@ -424,7 +478,7 @@ def test_a_failed_source_is_named_never_an_empty_list(api, upstreams, kind, fail
         find_tool(kind)
 
 
-@pytest.mark.parametrize("failure", ["error", "rate limit", "timeout", "unreachable"])
+@pytest.mark.parametrize("failure", FAILURES)
 @pytest.mark.parametrize("source", NEWS)
 def test_a_failed_news_source_with_nothing_else_found_is_named(api, upstreams, source, failure):
     upstreams.answers[source], status = FAILURES[failure]
@@ -594,6 +648,16 @@ REFUSED = [
     "http://rebound.example.org/",
     "http://split.example.org/",
     "http://example.org\\@10.0.0.1/",
+    "https://example.org\\@pages.example.org/",
+    "https://user:pw@example.org/",
+    "https://box.example-tailnet.ts\u3002net/",
+    "https://box.example-tailnet.\uff54\uff53.net/",
+    "http://nas\uff0elan/",
+    "http://010.0.0.5/",
+    "http://127.1/",
+    "http://2130706433/",
+    "http://0x7f.0.0.1/",
+    "http://example.0x7f/",
 ]
 
 

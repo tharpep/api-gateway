@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -82,9 +83,18 @@ class FindRequest(BaseModel):
 
     @field_validator("sites")
     @classmethod
-    def _without_blanks(cls, value: list[str] | None) -> list[str] | None:
-        """No sites at all when every entry is blank."""
-        return [site.strip() for site in value or [] if site.strip()] or None
+    def _public_sites(cls, value: list[str] | None) -> list[str] | None:
+        """No sites at all when every entry is blank; an error when one is not public."""
+        sites = [site.strip() for site in value or [] if site.strip()]
+        for site in sites:
+            try:
+                host = urlsplit(site if "://" in site else f"//{site}").hostname or ""
+                page_opener.public_name(host)
+            except (ValueError, page_opener.NotAllowed):
+                raise ValueError(f"not a public site: {site}") from None
+            if any(char in site for char in " ,\\"):
+                raise ValueError(f"not one site: {site}")
+        return sites or None
 
 
 def _said(response: httpx.Response) -> str:

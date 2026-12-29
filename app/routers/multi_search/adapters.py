@@ -121,10 +121,12 @@ async def search_hn(
         f"https://hn.algolia.com/api/v1/{endpoint}", params=params, timeout=15.0
     )
     resp.raise_for_status()
-    data = resp.json()
+    hits = resp.json().get("hits")
+    if hits is None:
+        raise ValueError("Hacker News sent no list of hits")
 
     results = []
-    for hit in data.get("hits", []):
+    for hit in hits:
         url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID', '')}"
         ts = _to_iso(hit.get("created_at"))
         r = UnifiedResult(
@@ -229,10 +231,12 @@ async def search_gnews(
 
     resp = await get_client().get("https://gnews.io/api/v4/search", params=params, timeout=15.0)
     resp.raise_for_status()
-    data = resp.json()
+    articles = resp.json().get("articles")
+    if articles is None:
+        raise ValueError("GNews sent no list of articles")
 
     results = []
-    for article in data.get("articles", []):
+    for article in articles:
         try:
             url = article.get("url", "")
             source = article.get("source", {})
@@ -282,12 +286,15 @@ CUSTOM_RSS_FEEDS: list[str] = [
 ]
 
 
+def _child(parent: ElementTree.Element, tag: str) -> ElementTree.Element | None:
+    """An Atom element's child, with or without the namespace."""
+    found = parent.find(f"{{{_ATOM_NS}}}{tag}")
+    return found if found is not None else parent.find(tag)
+
+
 def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> list[UnifiedResult]:
     results = []
-    try:
-        root = ElementTree.fromstring(content)
-    except Exception:
-        return []
+    root = ElementTree.fromstring(content)
 
     # Detect Atom vs RSS
     is_atom = root.tag == f"{{{_ATOM_NS}}}feed" or root.tag == "feed"
@@ -298,7 +305,7 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
             try:
 
                 def at(tag: str) -> str | None:
-                    el = entry.find(f"{{{_ATOM_NS}}}{tag}") or entry.find(tag)
+                    el = _child(entry, tag)
                     return el.text if el is not None else None
 
                 title = (at("title") or "").strip()
@@ -307,13 +314,13 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
                 if not matches_query(combined, query_terms):
                     continue
 
-                link_el = entry.find(f"{{{_ATOM_NS}}}link") or entry.find("link")
+                link_el = _child(entry, "link")
                 link = link_el.get("href", "") if link_el is not None else ""
                 updated = at("updated") or at("published") or ""
-                author_el = entry.find(f"{{{_ATOM_NS}}}author") or entry.find("author")
+                author_el = _child(entry, "author")
                 author = None
                 if author_el is not None:
-                    name_el = author_el.find(f"{{{_ATOM_NS}}}name") or author_el.find("name")
+                    name_el = _child(author_el, "name")
                     author = name_el.text if name_el is not None else None
 
                 r = UnifiedResult(
@@ -331,7 +338,7 @@ def _parse_rss_feed(content: bytes, feed_url: str, query_terms: list[str]) -> li
     else:
         channel = root.find("channel")
         if channel is None:
-            return []
+            raise ValueError("the feed has no channel")
         for item in channel.findall("item"):
             try:
                 title = (item.findtext("title") or "").strip()
