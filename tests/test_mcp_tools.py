@@ -29,7 +29,8 @@ GROUPS = {
     WRITE: """journal_add tasks_add delegate_code_task continue_job resume_job start_bakeoff
         promote_bakeoff board_file_card board_add_project board_add_workstream plan_save
         plan_map_patch plan_create profile_save mcp_server_save vault_create vault_append
-        vault_file_note finance_add_balance finance_correct_balance finance_add_account""",
+        vault_file_note finance_add_balance finance_correct_balance finance_add_account
+        work_start work_finish work_comment""",
     WRITE_IDEMPOTENT: """homelab_start_container board_move_card board_update_card
         board_update_cards board_approve_plan board_start_card vault_set_property
         finance_update_account board_project_map_save""",
