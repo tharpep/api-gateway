@@ -339,7 +339,41 @@ def test_the_rest_route_takes_a_buzz_id_in_place_of_asking(wire, rest):
     assert (held.status_code, sent.status_code) == (200, 200)
     assert len(wire.questions) == 1
     (payload,) = wire.pushed
-    assert payload["url"] in (LINK, wire.go())
+    assert payload["url"] == LINK
+
+
+def _send_decided(wire, rest, **fields) -> dict:
+    """What reaches the phone for a REST message Sazed has already decided on."""
+    message = {"title": "Title", "message": "Body", "buzz_id": wire.buzz_id}
+    answer = rest.post("/notify", json=message | fields)
+
+    assert answer.status_code == 200
+    assert wire.questions == []
+    (payload,) = wire.pushed
+    return payload
+
+
+@pytest.mark.parametrize("path", ["/api/buzzes/b1/go", "/api/buzzes/b1/go?all=1"])
+@pytest.mark.parametrize("kind", [None, "question", "asked"])
+def test_with_a_buzz_id_a_url_from_the_root_is_joined_to_the_console(wire, rest, kind, path):
+    payload = _send_decided(wire, rest, kind=kind, refs={"job": "j1"}, url=path)
+
+    assert payload["url"] == wire.console + path
+
+
+@pytest.mark.parametrize(("kind", "url"), [("question", LINK), ("question", None), ("asked", None)])
+def test_with_a_buzz_id_the_url_goes_as_given_whatever_the_kind(wire, rest, kind, url):
+    payload = _send_decided(wire, rest, kind=kind, refs={"job": "j1"}, url=url)
+
+    assert payload.get("url") == url
+
+
+@pytest.mark.parametrize("kind", ["job_done", "routine", "recovered", "session_quiet"])
+def test_a_waiting_quiet_kind_sent_with_a_buzz_id_is_at_normal_priority(wire, rest, kind):
+    payload = _send_decided(wire, rest, kind=kind, url="/api/buzzes/b1/go")
+
+    assert payload["priority"] == 0
+    assert payload["url"] == f"{wire.console}/api/buzzes/b1/go"
 
 
 class FakePool:
