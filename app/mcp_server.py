@@ -1668,9 +1668,10 @@ def _map_brief(data: dict) -> dict[str, Any]:
 @mcp.tool(annotations=_READ)
 async def board_project_map(slug: str) -> dict[str, Any]:
     """A project's map: the parts it is made of and their links, which the console draws as
-    boxes under the road of steps. map is null when nobody has written one. road is worked out
-    for you: the steps still open, each with the part it shows on, which is its plan stop's
-    part or the one most of its cards have. Also gives the open cards with no part yet, and
+    boxes under the road of steps. map is null when nobody has written one, and map.road is
+    there only when that map names a plan. The road beside it is worked out for you: the steps
+    still open, each with the parts it shows on (its plan stops' own, else the one most of its
+    cards have; empty when they have none). Also gives the open cards with no part yet, and
     problems to fix. The road can hold cards of other projects; those take a part only from
     their own project's map. Read this before board_project_map_save."""
     return _map_brief(await _sazed("GET", f"/board/projects/{ids.slug(slug)}/map"))
@@ -1698,12 +1699,11 @@ async def board_project_map_save(
     "attachments/2026-12/<name>-1.webp", "caption"} for an image already in the vault (caption
     120); "quote", {"text", "from"} (400 and 80).
     A link is two of your part ids with " > " between, such as "chat > memory", drawn as an
-    arrow from the first, which uses or feeds the second. Neither part holds the other, and
-    each link comes once.
+    arrow: the first uses the second. Neither may hold the other, and each link comes once.
     At most 40 parts and 60 links. No other fields.
-    Leave road out: the steps then come from the project's own plan or its workstreams. Pass a
-    plan's slug only to take them from that plan's map. Every save replaces the whole map, so
-    when the map you read has its own road field, pass that slug again.
+    Every save replaces the whole map, so when map.road was set in what you read, pass it again.
+    Otherwise leave road out, and the steps come from the project's own plan or its
+    workstreams. Pass a plan's slug to take them from that plan's map in place of those.
     Read problems in the answer: it names a road or a part that doesn't fit. Then give each open
     card its part with board_update_cards. A card takes one part, the one it changes most."""
     project_map: dict[str, Any] = {"parts": parts, "links": links}
