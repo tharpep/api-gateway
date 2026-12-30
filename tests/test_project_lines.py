@@ -87,7 +87,7 @@ def test_half_done_says_how_it_stands(change, expected):
         ({"act": "ask", "since": None}, "needs a plan: Sails up (item:3)"),
         ({"act": "close", "since": None}, "check it shipped, then close: Sails up (item:3)"),
         (
-            {"act": "hand", "since": None, "text": "Things only you can do"},
+            {"act": "hand", "since": None, "text": "Whatever the page calls it"},
             "hand steps only Pryce can do (item:3)",
         ),
         (
@@ -120,6 +120,11 @@ def test_a_resting_project_does_not_read_as_work_to_pick_up(state, word):
     start = NEXT | {"act": "start", "since": None}
     out = read(state=state, group="rest", next=start)
     assert out["next"] == f"{word}; first when it resumes: start: Sails up (item:3)"
+
+
+def test_a_merge_on_a_resting_project_does_not_wait_for_it_to_resume():
+    out = read(state="paused", group="rest")
+    assert out["next"] == "paused; waits for Pryce to merge: Sails up, since 22 Dec (item:3)"
 
 
 @pytest.mark.parametrize("state", ["done", "dropped"])

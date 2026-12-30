@@ -16,6 +16,7 @@ _DO = {
     "split": "split into cards",
 }
 _PRYCES_WAIT = ("merge", "answer")
+_PRYCES_CALL = (*_PRYCES_WAIT, "finish", "unpark")
 _HAND_STEPS_ON_THE_PAGE = "Things only you can do"
 _HAND_STEPS = "hand steps only Pryce can do"
 
@@ -68,7 +69,7 @@ def _next(line: dict[str, Any]) -> str:
     if act == "unpark":
         out = f"{text}; bringing them back or dropping them is Pryce's call"
     elif act == "hand":
-        out = text
+        out = _HAND_STEPS
     elif act == "split" and not line.get("workstream_id"):
         out = "add its first steps"
     else:
@@ -91,5 +92,6 @@ def as_text(project: dict[str, Any]) -> dict[str, str] | None:
         out["next"] = _next(lines["next"])
         if lines.get("group") == "rest":
             resting = "paused" if state == "paused" else "parked"
-            out["next"] = f"{resting}; first when it resumes: {out['next']}"
+            first = "" if lines["next"]["act"] in _PRYCES_CALL else "first when it resumes: "
+            out["next"] = f"{resting}; {first}{out['next']}"
     return out
