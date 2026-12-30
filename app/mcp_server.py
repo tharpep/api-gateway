@@ -1671,8 +1671,8 @@ async def board_project_map(slug: str) -> dict[str, Any]:
     boxes under the road of steps. map is null when nobody has written one. road is worked out
     for you: the steps still open, each with the part it shows on, which is its plan stop's
     part or the one most of its cards have. Also gives the open cards with no part yet, and
-    problems to fix. The road can hold cards of other projects; those take a part only from their own
-    project's map. Read this before board_project_map_save."""
+    problems to fix. The road can hold cards of other projects; those take a part only from
+    their own project's map. Read this before board_project_map_save."""
     return _map_brief(await _sazed("GET", f"/board/projects/{ids.slug(slug)}/map"))
 
 
