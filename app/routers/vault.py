@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import logging
+from datetime import date
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -30,6 +31,7 @@ class CaptureBody(BaseModel):
     content: str = Field(min_length=1, max_length=100000)
     source: str = Field(default="console", pattern=r"^[a-z][a-z0-9-]{0,49}$")
     capture_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
+    back_on: date | None = None
 
 
 class AttachBody(BaseModel):
@@ -67,6 +69,7 @@ class MarkBody(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     pinned: StrictBool | None = None
     list: StrictBool | None = None
+    back_on: date | Literal[""] | None = None
 
 
 NotePath = Annotated[str, Field(min_length=1, max_length=300)]
@@ -138,6 +141,9 @@ async def capture(body: CaptureBody):
     args: dict[str, Any] = {"content": body.content, "source": body.source}
     if body.capture_id:
         args["capture_id"] = body.capture_id
+    # Sent only when set, so an older notes service still answers.
+    if body.back_on:
+        args["back_on"] = body.back_on.isoformat()
     return await _call("capture", settings.vault_capture_key, args)
 
 
@@ -177,15 +183,18 @@ async def notes(
     offset: int = Query(default=0, ge=0),
     topic: str = Query(default="", max_length=40),
     pinned: bool = Query(default=False),
+    back: bool = Query(default=False),
     full: bool = Query(default=False),
     meaning: bool = Query(default=False),
 ):
-    """List notes, filtered by folder, text, topic and pin; `meaning` also finds other wordings."""
+    """List notes, filtered by folder, text and marks; `meaning` also finds other wordings."""
     body: dict[str, Any] = {"folders": folder, "query": q, "limit": limit, "offset": offset}
     if topic:
         body["topic"] = topic
     if pinned:
         body["pinned"] = True
+    if back:
+        body["back"] = True
     if full:
         body["full"] = True
     if meaning and q.strip() and folder != ["claude"]:
@@ -244,11 +253,11 @@ async def move_to(body: MoveBody):
 
 @router.post("/mark")
 async def mark(body: MarkBody):
-    """Pin a note or mark it for a list (the console's route, for the human)."""
+    """Pin a note, mark it as a list or set when it comes back (the console's route)."""
     return await _call(
         "mark",
         settings.vault_capture_key,
-        body.model_dump(exclude_none=True),
+        body.model_dump(mode="json", exclude_none=True),
     )
 
 
