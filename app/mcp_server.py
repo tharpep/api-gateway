@@ -1129,9 +1129,8 @@ def _step_brief(step: dict, cards: bool) -> dict[str, Any]:
 
 
 def _project_brief(project: dict, cards: bool) -> dict[str, Any]:
-    out = {
-        k: project.get(k) for k in ("slug", "title", "state", "rank", "headline", "latest_update")
-    }
+    kept = ("slug", "title", "state", "rank", "headline", "latest_update", "latest_update_at")
+    out = {k: project.get(k) for k in kept}
     out["repos"] = project.get("repos") or []
     if lines := project_lines.as_text(project):
         out["lines"] = lines
@@ -1631,9 +1630,10 @@ async def board_projects(
     half done and the one thing next, worked out from the cards. It describes the project and
     gives no permission: what waits for Pryce stays his.
     repo ("owner/name") keeps only the projects that hold that repo.
-    detail summary (default) gives each project's slug, title, state, rank, headline, latest
-    update, repos and lines, and each step's id, title, position, status and card counts; it
-    omits summaries, plan pointers, progress bars, step dependencies and timestamps. full
+    detail summary (default) gives each project's slug, title, state, rank, headline,
+    latest_update and latest_update_at, repos and lines, and each step's id, title, position,
+    status and card counts; it omits summaries, plan pointers, progress bars, step dependencies
+    and other timestamps. full
     returns everything, with lines as fields, unless that passes 100,000 characters: then the
     lower-ranked projects come as the summary and `truncated` says how many. Read-only."""
     suffix = "?all=true" if include_closed else ""
@@ -1689,13 +1689,12 @@ async def board_project(
 ) -> dict[str, Any]:
     """One project by slug from board_projects: its workstream ladder with every card under
     each step. detail summary (default) gives the project's slug, title, state, rank, headline,
-    latest update, repos and lines (as in board_projects), and each step's id, title, position,
-    status and card counts with each card's id, title, stage and rank; it omits each card's own
-    next step, PRs, CI, jobs, plan links, effort, impact, step summaries and dispatch runs.
-    full returns everything, or use
-    board_card for one card. In full, each dispatch run counts its tasks by state (how the run
-    ended: planned for a task with no rows yet, running, needs_input, succeeded, failed,
-    timed_out, cancelled, skipped) in states, and
+    latest_update and latest_update_at, repos and lines (as in board_projects), and each step's
+    id, title, position, status and card counts with each card's id, title, stage and rank; it
+    omits each card's own next step, PRs, CI, jobs, plan links, effort, impact, step summaries
+    and dispatch runs. full returns everything, or use board_card for one card. In full, each
+    dispatch run counts its tasks by state (how the run ended: planned for a task with no rows
+    yet, running, needs_input, succeeded, failed, timed_out, cancelled, skipped) in states, and
     by phase (dispatch's own word, such as landed or conflict) in phases. Read-only."""
     data = await _sazed("GET", f"/board/projects/{ids.slug(slug)}")
     if detail == "full":
@@ -1986,9 +1985,10 @@ async def board_update_project(
 ) -> dict[str, Any]:
     """Change a project. latest_update is the plain note on where it stands that the board shows
     under the title: two sentences at most, facts only (what shipped, what's next, what waits on
-    Pryce). Pass note_seen, the latest_update_at you read: if the note has changed since, nothing
-    is written and the refusal holds the newer one. replaced in the answer is the note yours took
-    the place of. Pausing, finishing or dropping a project is Pryce's call.
+    Pryce). Pass note_seen, the latest_update_at that board_projects or board_project gave you:
+    if the note has changed since, nothing is written and the refusal holds the newer one.
+    replaced in the answer is the note yours took the place of. Pausing, finishing or dropping a
+    project is Pryce's call.
     plan is the project's plan slug; repos replaces the project's repo list."""
     body = {
         "latest_update": latest_update,
@@ -2067,9 +2067,14 @@ def _plan_head(plan: dict) -> dict[str, Any]:
     return _written(plan, {}, *_PLAN_IDENTITY, "shown_version")
 
 
+_PLAN_INTRO_CHARS = 2000
+
+
 def _plan_outline(plan: dict) -> dict[str, Any]:
+    intro = plan.get("preamble")
     return {
         **_plan_head(plan),
+        **({"intro": _cut(intro, _PLAN_INTRO_CHARS)} if intro else {}),
         "sections": [
             {
                 "id": s.get("id"),
@@ -2097,12 +2102,13 @@ def _plan_section(plan: dict, section: str) -> dict[str, Any]:
 async def plan_read(
     slug: str, version: int | None = None, section: str | None = None, outline: bool = False
 ) -> dict[str, Any]:
-    """One plan at a version (default the newest). outline true gives its title, state, version and
-    each section's id, title, characters and card count. section (an id) gives that section's
-    text and cards. With neither, the whole plan: its markdown body, sections and filed cards; a
-    plan over 60,000 characters comes as the outline, so ask for a section. The board's plan is
-    the one to follow: it beats any copy in a repo or a prompt. Read it before changing it, and
-    pass its version to plan_save."""
+    """One plan at a version (default the newest). outline true gives its title, state, version,
+    intro (the text before the first heading) and each section's id, title, characters and card
+    count. section (an id) gives that section's text and cards. With neither, the whole plan: its
+    markdown body, sections and filed cards. A plan over 60,000 characters comes as the outline,
+    so ask for a section; one with no headings comes as its body, cut at that length. The board's
+    plan is the one to follow: it beats any copy in a repo or a prompt. Read it before changing
+    it, and pass its version to plan_save."""
     suffix = f"?version={version}" if version else ""
     plan = await _sazed("GET", f"/board/plans/{ids.slug(slug)}{suffix}")
     if section:
@@ -2111,6 +2117,11 @@ async def plan_read(
         return _plan_outline(plan)
     if len(pydantic_core.to_json(plan, fallback=str)) <= _PLAN_CHARS:
         return plan
+    if not plan.get("sections"):
+        body = plan.get("body") or ""
+        cut = "cut at 60,000 characters" if len(body) > _PLAN_CHARS else "alone"
+        note = f"This plan is too long to send whole and has no headings; here is its body, {cut}."
+        return {**_plan_head(plan), "body": _cut(body, _PLAN_CHARS), "truncated": note}
     note = "The whole plan is over 60,000 characters; ask for one part with section=<id>."
     return {**_plan_outline(plan), "truncated": note}
 
