@@ -19,6 +19,7 @@ _BAKEOFF_ID = re.compile(r"[0-9a-f]{8}", re.ASCII)
 _UUID_TEXT = re.compile(
     r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 )
+_SHORT_CARD = re.compile(r"(?:(item|job):)?([0-9a-fA-F]{8})")
 
 
 def _refuse(what: str, value: object, shape: str) -> ToolError:
@@ -30,6 +31,12 @@ def uuid_id(value: str, what: str) -> str:
     if not isinstance(value, str) or not _UUID_TEXT.fullmatch(value):
         raise _refuse(what, value, "a uuid")
     return str(uuid.UUID(value))
+
+
+def short_card(value: str) -> tuple[str | None, str] | None:
+    """(item, job or None; 8 lowercase hex) when value is a short card id, else None."""
+    match = _SHORT_CARD.fullmatch(value) if isinstance(value, str) else None
+    return (match[1], match[2].lower()) if match else None
 
 
 def item_id(card_id: str) -> str:
