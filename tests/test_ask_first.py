@@ -5,12 +5,12 @@ import logging
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import mcp_server
 from app.config import settings
-from app.notices import Kind
+from app.notices import Kind, Priority
 from app.routers import notify
 
 WARNING = "Leave this one alone too and these go quiet."
@@ -468,3 +468,41 @@ def test_a_document_or_file_still_goes_out_when_sazed_cannot_answer(wire, pool, 
     assert payload.get("url") != wire.go()
     if what != "image":
         assert payload["url"] == _item_url(wire, pool)
+
+
+PUSH_FAILURES = [httpx.Response(500, text="boom"), httpx.ConnectError("refused")]
+
+
+@pytest.mark.parametrize("failure", PUSH_FAILURES, ids=["500", "connection error"])
+def test_a_buzz_that_could_not_be_sent_is_taken_back(wire, failure):
+    wire.push_failure = failure
+
+    with pytest.raises((HTTPException, httpx.HTTPError)):
+        deliver(kind="run_failed", refs={"job": "j1"}, subjects=["job:j1"])
+
+    assert wire.unsent == [f"/buzzes/{wire.buzz_id}/unsent"]
+
+
+@pytest.mark.parametrize("asking", [{"buzz_id": "given"}, {}], ids=["a buzz_id", "no answer"])
+def test_a_message_sazed_did_not_just_pass_is_not_taken_back(wire, asking):
+    wire.answer = httpx.ConnectError("refused")
+    wire.push_failure = httpx.Response(500, text="boom")
+
+    with pytest.raises(HTTPException):
+        deliver(**asking)
+
+    assert wire.unsent == []
+
+
+@pytest.mark.parametrize("kind", [None, "asked"])
+def test_what_was_asked_for_keeps_the_callers_priority_and_label(wire, kind):
+    deliver(kind=kind, priority=Priority.LOW, url=LINK, url_title="Read it")
+
+    (sent,) = wire.pushed
+    assert (sent["priority"], sent["url"], sent["url_title"]) == (-1, wire.go(), "Read it")
+
+
+def test_an_address_sazed_would_not_store_is_sent_as_it_is(wire):
+    deliver(url="shortcuts://run")
+
+    assert wire.pushed[0]["url"] == "shortcuts://run"

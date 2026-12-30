@@ -45,6 +45,8 @@ class Wire:
     def __init__(self) -> None:
         self.answer: object = {"id": BUZZ_ID, "state": "buzzed", "warn": False}
         self.clear_failure: object = None
+        self.push_failure: object = None
+        self.unsent: list[str] = []
         self.questions: list[dict] = []
         self.clears: list[dict] = []
         self.pushed: list[dict] = []
@@ -76,7 +78,12 @@ class Wire:
             self.log.append("clear")
             self.clears.append(body)
             return self._reply(self.clear_failure or {"cleared": 1})
+        if host == "sazed.test" and path.endswith("/unsent"):
+            self.unsent.append(path)
+            return httpx.Response(200, json={"removed": True})
         if host == "api.pushover.net":
+            if self.push_failure:
+                return self._reply(self.push_failure)
             fields = _form(request)
             self.log.append("push")
             self.pushed.append(fields)

@@ -469,3 +469,48 @@ def test_a_deploy_clear_that_fails_is_tried_again(github, proxmox):
 
     (subject,) = github.questions[0]["subjects"]
     assert cleared(github.clears[tried:]) == {subject: {"deploy_failed"}}
+
+
+def test_an_alert_that_could_not_be_sent_goes_out_later_without_asking_again(wire, proxmox):
+    proxmox.pools = pool(OVER_BOTH_LINES)
+    wire.push_failure = httpx.Response(500, text="boom")
+    cycle()
+    assert wire.pushed == []
+
+    wire.push_failure = None
+    cycle()
+    cycle()
+
+    assert [p["url"] for p in wire.pushed] == [wire.go()]
+    assert len(wire.questions) == 1
+    assert wire.unsent == []
+
+
+def test_a_disk_with_room_is_cleared_once_after_a_start(wire, proxmox):
+    proxmox.pools = pool(BELOW_REARM)
+    cycle()
+    cycle()
+
+    assert wire.clears == [{"kinds": ["storage_warning"], "subject": POOL_KEY}]
+
+
+def test_a_repo_whose_last_deploy_worked_is_cleared_once_after_a_start(github):
+    github.runs[REPO] = [run(2, "success", minutes=-60 * 24), run(1, "failure", minutes=-60 * 48)]
+    check_deploys(github)
+    check_deploys(github)
+
+    assert github.questions == []
+    assert github.clears == [{"kinds": ["deploy_failed"], "subject": "deploy:widget"}]
+
+
+def test_a_waiting_clear_is_sent_before_its_subject_is_asked_about_again(wire, proxmox):
+    wire.clear_failure = httpx.ConnectError("refused")
+    cycle((SAZED, True))
+    wire.clear_failure = None
+    wire.log.clear()
+
+    cycle((SAZED, False))
+
+    assert wire.log[0] == "clear"
+    assert "ask" in wire.log[1:]
+    assert "clear" not in wire.log[wire.log.index("ask") :]
