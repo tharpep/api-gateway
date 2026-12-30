@@ -1699,11 +1699,12 @@ async def board_project_map_save(
     "attachments/2026-12/<name>-1.webp", "caption"} for an image already in the vault (caption
     120); "quote", {"text", "from"} (400 and 80).
     A link is two of your part ids with " > " between, such as "chat > memory", drawn as an
-    arrow: the first uses the second. Neither may hold the other, and each link comes once.
+    arrow from the first to the second, which it uses. Neither may hold the other, and each
+    link comes once.
     At most 40 parts and 60 links. No other fields.
     Every save replaces the whole map, so when map.road was set in what you read, pass it again.
     Otherwise leave road out, and the steps come from the project's own plan or its
-    workstreams. Pass a plan's slug to take them from that plan's map in place of those.
+    workstreams. Pass a plan's slug only to take them from that plan's map.
     Read problems in the answer: it names a road or a part that doesn't fit. Then give each open
     card its part with board_update_cards. A card takes one part, the one it changes most."""
     project_map: dict[str, Any] = {"parts": parts, "links": links}
