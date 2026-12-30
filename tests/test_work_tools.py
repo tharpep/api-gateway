@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 
 import pydantic_core
 import pytest
@@ -279,11 +280,11 @@ def test_several_projects_with_a_card_keep_why_it_was_not_taken(sazed):
 
 
 def test_comments_carry_only_what_the_agent_acts_on(sazed):
-    asked = _comment(picked="Brass", answer="Brass or iron?", state="reading")
-    plain = _comment(id=JOB, text="The map misses the latch.")
+    asked = _comment(picked="Brass", answer="Brass or iron?", by="painter")
+    plain = _comment(id=JOB, text="The map misses the latch.", state="kept", by=None)
     sazed.on("POST", "/work/start", STARTED | {"comments": [asked, plain]})
     out = _start(project="trail")
-    wanted = ("id", "on", "text", "picked", "answer", "state")
+    wanted = ("id", "on", "text", "picked", "answer", "state", "by")
     assert [_full(c) for c in out["comments"]] == [
         _full({k: c[k] for k in wanted}) for c in (asked, plain)
     ]
@@ -353,6 +354,42 @@ def test_many_long_comments_alone_stay_under_the_limit(sazed):
     assert _chars(out) < LIMIT
     assert out["truncated"]
     assert out["card"]["id"] == f"item:{CARD}"
+
+
+LONG_ROWS = [
+    {"id": f"item:{CARD}", "title": _long(5_000), "short": None, "step": "Gates"} for _ in range(5)
+]
+WHOLE_BY = ("board_card", "plan_read", "board_list", "board_project", "work_start")
+
+
+@pytest.mark.parametrize(
+    ("answer", "calls"),
+    [
+        (STARTED | {"card": CARD_VIEW | {"note": _long(30_000)}}, {"board_card"}),
+        (_started_with(_long(60_000)), {"plan_read"}),
+        (STARTED | {"ready": LONG_ROWS, "needs_yes": LONG_ROWS}, {"board_list"}),
+        (
+            STARTED
+            | {"project": PROJECT | {"summary": _long(30_000), "latest_update": _long(30_000)}},
+            {"board_project"},
+        ),
+        (STARTED | {"comments": [_comment(text=_long(2_000))] * 30}, {"work_start"}),
+        (_started_with(_long(60_000), note=_long(60_000)), {"board_card", "plan_read"}),
+    ],
+    ids=["card", "section", "ready", "project", "comments", "card-and-section"],
+)
+def test_truncated_names_the_call_that_gives_each_cut_thing_whole(sazed, answer, calls):
+    sazed.on("POST", "/work/start", answer)
+    said = json.dumps(_start(card=f"item:{CARD}")["truncated"])
+    assert {c for c in WHOLE_BY if re.search(rf"\b{c}\b", said)} == calls
+    assert "plan_read" not in calls or "section" in said
+
+
+@pytest.mark.parametrize(("sent", "shown"), [(None, BRANCH), ("feature/own", "feature/own")])
+def test_the_card_always_carries_the_branch_to_work_on(sazed, sent, shown):
+    answer = STARTED | {"taken": False, "card": CARD_VIEW | {"branch": sent}}
+    sazed.on("POST", "/work/start", answer)
+    assert _start(card=f"item:{CARD}", look=True)["card"]["branch"] == shown
 
 
 def test_a_long_list_of_projects_stays_under_the_limit(sazed):
@@ -545,15 +582,23 @@ def _fails(sazed, path: str, call, status: int, detail, **kwargs) -> str:
 
 
 @pytest.mark.parametrize(
-    ("status", "detail"),
+    ("status", "detail", "given"),
     [
-        (404, "no active project holds the repo 'owner/none'; name one with project"),
-        (404, f"no card item:{CARD}"),
-        (422, "no project 'nope'"),
+        (404, f"no card item:{CARD}", {"repo": "owner/trail"}),
+        (404, "no project 'nope'", {"project": "nope"}),
+        (422, "start needs a project, a repo or a card", {"repo": "owner/trail"}),
     ],
 )
-def test_why_work_did_not_start_reaches_the_agent_whole(sazed, status, detail):
-    assert _fails(sazed, "/work/start", _start, status, detail, project="trail") == detail
+def test_why_work_did_not_start_reaches_the_agent_whole(sazed, status, detail, given):
+    assert _fails(sazed, "/work/start", _start, status, detail, **given) == detail
+
+
+@pytest.mark.parametrize("repo", ["owner/none", "none"])
+def test_a_repo_with_no_project_points_at_board_projects(sazed, repo):
+    detail = f"no active project holds the repo '{repo}'; name one with project"
+    reason = _fails(sazed, "/work/start", _start, 404, detail, repo=repo)
+    assert reason.startswith(detail)
+    assert reason.rstrip(". ").endswith("board_projects lists the slugs")
 
 
 @pytest.mark.parametrize(
@@ -609,6 +654,21 @@ def test_a_note_that_moved_on_comes_back_whole_and_is_not_sent_again(sazed):
     assert "changed since you read it" in reason
     assert newer in reason and NEWER_AT in reason
     assert sazed.calls == [("POST", "/work/finish")]
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"outcome": "shipped"},
+        {"outcome": "in_review", "pr": "owner/trail#7"},
+        {"outcome": "paused", "note": "Stopped at the latch."},
+        {"outcome": "dropped", "note": "A stile does the job."},
+    ],
+    ids=lambda g: g["outcome"],
+)
+def test_note_seen_is_not_sent_without_a_project_note(sazed, given):
+    _finish(**given, note_seen=SEEN)
+    assert "note_seen" not in _sent(sazed)
 
 
 CARD_CALLS = {
@@ -738,12 +798,20 @@ def _description(tool: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "said", ["work_comment", "Pryce", "approve", "merge", "take_over", "held_by"]
+    ("tool", "name"),
+    [
+        ("work_start", "work_comment"),
+        ("work_start", "take_over"),
+        ("work_start", "held_by"),
+        ("work_start", "board_approve_plan"),
+        ("work_start", "board_list"),
+        ("work_start", "board_file_card"),
+        ("work_start", "board_project"),
+        ("work_start", "card.branch"),
+        ("work_finish", "note_seen"),
+        ("work_finish", "latest_update_at"),
+        ("work_finish", "work_start"),
+    ],
 )
-def test_work_start_says_how_to_treat_comments_and_a_held_card(said):
-    assert said in _description("work_start")
-
-
-@pytest.mark.parametrize("said", ["note_seen", "latest_update_at", "sentences", "work_start"])
-def test_work_finish_says_how_to_write_the_project_note(said):
-    assert said in _description("work_finish")
+def test_each_docstring_carries_the_names_the_agent_needs(tool, name):
+    assert re.search(rf"(?<!\w){re.escape(name)}(?!\w)", _description(tool))
