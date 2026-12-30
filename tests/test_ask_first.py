@@ -581,3 +581,47 @@ def test_an_address_sazed_would_not_store_is_sent_as_it_is(wire):
     deliver(url="shortcuts://run")
 
     assert wire.pushed[0]["url"] == "shortcuts://run"
+
+
+def test_a_failed_send_sazed_takes_over_waits_and_nobody_retries(wire, rest):
+    wire.push_failure = httpx.Response(500, text="boom")
+    wire.takes_over = True
+
+    assert deliver()["state"] == "waiting"
+    response = rest.post("/notify", json={"title": "T", "message": "M"})
+    assert (response.status_code, response.json()["state"]) == (200, "waiting")
+    assert wire.pushed == []
+
+
+def test_a_failed_send_sazed_did_not_hear_of_still_fails(wire):
+    wire.push_failure = httpx.Response(500, text="boom")
+    wire.unsent_failure = httpx.ConnectError("refused")
+
+    with pytest.raises(HTTPException):
+        deliver()
+
+
+def test_the_same_buzz_id_reaches_the_phone_once(wire):
+    first = deliver(buzz_id="b1")
+    again = deliver(buzz_id="b1")
+    deliver(buzz_id="b2")
+
+    assert (first["state"], again["state"]) == ("buzzed", "buzzed")
+    assert len(wire.pushed) == 2
+
+
+def test_a_buzz_id_that_failed_can_be_sent_again(wire):
+    wire.push_failure = httpx.Response(500, text="boom")
+    with pytest.raises(HTTPException):
+        deliver(buzz_id="b1")
+    wire.push_failure = None
+
+    deliver(buzz_id="b1")
+
+    assert len(wire.pushed) == 1
+
+
+def test_a_link_sent_with_a_buzz_id_is_labelled(wire):
+    deliver(kind="asked", buzz_id="b1", url="/api/buzzes/b1/go?all=1")
+
+    assert wire.pushed[0]["url_title"] == "Open"

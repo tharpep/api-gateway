@@ -48,6 +48,7 @@ class Wire:
         self.push_failure: object = None
         self.unsent: list[str] = []
         self.unsent_failure: object = None
+        self.takes_over = False
         self.asked_ids: list[str] = []
         self.questions: list[dict] = []
         self.clears: list[dict] = []
@@ -83,7 +84,7 @@ class Wire:
             return self._reply(self.clear_failure or {"cleared": 1})
         if host == "sazed.test" and path.endswith("/unsent"):
             self.unsent.append(path)
-            return self._reply(self.unsent_failure or {"removed": True})
+            return self._reply(self.unsent_failure or {"waiting": self.takes_over})
         if host == "api.pushover.net":
             if self.push_failure:
                 return self._reply(self.push_failure)
@@ -124,7 +125,7 @@ def wire(monkeypatch):
     }.items():
         monkeypatch.setattr(settings, name, value)
 
-    for module_name in ("app.alerts", "app.buzzes"):
+    for module_name in ("app.alerts", "app.buzzes", "app.routers.notify"):
         module = sys.modules.get(module_name)
         for attr, value in list(vars(module).items()) if module else []:
             state = attr.startswith("_") and not attr.startswith("__") and attr != attr.upper()
