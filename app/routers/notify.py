@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import html
@@ -6,13 +7,14 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import asyncpg
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from app import activity, notices
+from app import activity, buzzes, notices
 from app.config import settings
 from app.db import get_pool
 from app.http_client import get_client
@@ -36,6 +38,10 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 # Pushover's own limit (pushover.net/api). Its url_title limit (100) never binds: the button is
 # clamped to 40.
 URL_MAX = 512
+WARN_LINE = "Leave this one alone too and these go quiet."
+IMAGE_STORE_SECONDS = 3.0
+RESEND_GUARD = timedelta(hours=1)
+_went_out: dict[tuple[str, str, str], datetime] = {}
 
 
 class NotificationRequest(BaseModel):
@@ -47,12 +53,11 @@ class NotificationRequest(BaseModel):
     url: str | None = None
     url_title: str | None = None
     ttl: int | None = None
-    # A known kind's rule (app/notices.py) sets priority, ttl, url and url_title, and those
-    # fields are ignored: no sender keeps a rule of its own. An unknown kind or a bad ref is
-    # logged and the notice goes out the old way, so a Sazed that is ahead of the gateway never
-    # loses a notice.
     kind: str | None = Field(None, max_length=100)
     refs: dict[str, Any] = Field(default_factory=dict, max_length=50)
+    subjects: list[str] = Field(default_factory=list)
+    level: int | None = None
+    buzz_id: str | None = None
     document: str | None = Field(None, max_length=DOCUMENT_MAX)
     attachment_base64: str | None = Field(None, max_length=(FILE_MAX * 4) // 3 + 8)
     attachment_type: str | None = Field(None, max_length=100)
@@ -63,6 +68,7 @@ class NotificationResponse(BaseModel):
     status: int
     request: str
     link: str | None = None  # item page, when something was stored
+    state: str = "buzzed"
 
 
 # Notifications, not reports: a title has to fit one line on a phone, and the body a glance.
@@ -121,6 +127,7 @@ async def send_pushover(
 
     if url:
         payload["url"] = url
+        url_title = url_title or "Open"
     if url_title:
         payload["url_title"] = _clamp(url_title, 40)
 
@@ -164,27 +171,58 @@ def apply_rule(
     """(priority, ttl, url, url_title) for a notice of this kind, from its rule. A bad ref only
     loses its link: an outage alert must still arrive if a service id were malformed."""
     rule = notices.RULES[kind]
-    checked: dict[notices.Target, str] = {}
-    for key, value in refs.items():
-        try:
-            checked |= notices.check_refs({key: value})
-        except ValueError as e:
-            logger.warning("Notice %s: dropped a ref (%s)", kind, e)
-    return rule.priority, rule.ttl, notices.link(kind, checked), rule.url_title
+    return rule.priority, rule.ttl, notices.link(kind, notices.checked_refs(refs)), rule.url_title
+
+
+async def ask_notice(
+    kind: notices.Kind,
+    title: str,
+    message: str,
+    refs: dict[str, str] | None = None,
+    *,
+    subjects: list[str] | None = None,
+    level: int | None = None,
+) -> buzzes.Answer:
+    """Ask Sazed about a notice of a known kind, for a sender that keeps the answer."""
+    url = apply_rule(kind, refs or {})[2]
+    return await buzzes.ask(kind, subjects or [], level, title, message, refs or {}, url)
 
 
 async def send_notice(
-    kind: notices.Kind, title: str, message: str, refs: dict[str, str] | None = None
+    kind: notices.Kind,
+    title: str,
+    message: str,
+    refs: dict[str, str] | None = None,
+    *,
+    subjects: list[str] | None = None,
+    level: int | None = None,
+    buzz_id: str | None = None,
+    answer: buzzes.Answer | None = None,
+    at_priority: Priority | None = None,
 ) -> dict:
     """Send one notice of a known kind; its rule sets priority, expiry and the link."""
-    priority, ttl, url, url_title = apply_rule(kind, refs or {})
-    return await send_pushover(title, message, priority, url, url_title, ttl=ttl)
+    return await deliver(
+        title,
+        message,
+        url=apply_rule(kind, refs or {})[2] if buzz_id else None,
+        kind=kind,
+        refs=refs,
+        subjects=subjects,
+        level=level,
+        buzz_id=buzz_id,
+        answer=answer,
+        at_priority=at_priority,
+    )
 
 
 # ---------------------------------------------------------------- stored items
 
 def item_url(item_id: uuid.UUID) -> str:
     return f"{settings.console_url.rstrip('/')}/gw/notify/items/{item_id}"
+
+
+def go_url(buzz_id: str) -> str:
+    return f"{settings.console_url.rstrip('/')}/api/buzzes/{buzz_id}/go"
 
 
 async def _store_item(
@@ -207,6 +245,83 @@ async def _store_item(
     return item_id
 
 
+async def _page_for(
+    title: str,
+    body: str | None,
+    link: str | None,
+    file: tuple[str, bytes, str] | None,
+    image: tuple[str, bytes, str] | None,
+) -> str | None:
+    """The page for what a message can't carry; an image's alone is skipped if storing it fails."""
+    if not (body or file or image):
+        return None
+    if body or file:
+        return item_url(await _store_item(title, body, link, file or image))
+    storing = asyncio.create_task(_store_item(title, body, link, image))
+    # pinned by test_an_image_whose_store_ignores_being_stopped_still_goes_out
+    await asyncio.wait({storing}, timeout=IMAGE_STORE_SECONDS)
+    storing.cancel()
+    try:
+        return item_url(storing.result())
+    except Exception as e:
+        logger.warning("Image not stored, so it has no page: %s: %r", title, e)
+        return None
+
+
+def _has_host(url: str) -> bool:
+    """An http(s) address that names a host, which is all the go link can stand in for."""
+    if not url.lower().startswith(("https://", "http://")):
+        return False
+    try:
+        return bool(urlsplit(url).hostname)
+    except ValueError:
+        return False
+
+
+def _from_console(url: str | None) -> str | None:
+    """A url given with a buzz_id; one from the root is on the console."""
+    if url and url.startswith("/"):
+        return settings.console_url.rstrip("/") + url
+    return url
+
+
+def _as_buzz(answer: buzzes.Answer, message: str, url: str | None) -> tuple[str, str | None]:
+    """The go link and the warning line on a message Sazed passed."""
+    if url and _has_host(url):
+        url = go_url(answer.id)
+    if answer.warn:
+        message = f"{_clamp(message, MESSAGE_MAX - len(WARN_LINE) - 1)}\n{WARN_LINE}"
+    return message, url
+
+
+async def _send_or_hand_back(buzz_id: str | None, *message: Any) -> dict | None:
+    """send_pushover; None when it failed and Sazed will send the buzz itself."""
+    try:
+        return await send_pushover(*message)
+    except asyncio.CancelledError:
+        if buzz_id:
+            await buzzes.unsent(buzz_id)
+        raise
+    except Exception as e:
+        if not (buzz_id and await buzzes.unsent(buzz_id)):
+            raise
+        logger.warning("Not sent, Sazed will send buzz %s: %r", buzz_id, e)
+        return None
+
+
+def _sent_lately(sending: tuple[str, str, str]) -> bool:
+    """Whether this very message reached Pushover within RESEND_GUARD; older ones are forgotten."""
+    horizon = datetime.now(UTC) - RESEND_GUARD
+    for old in [key for key, at in _went_out.items() if at < horizon]:
+        del _went_out[old]
+    return sending in _went_out
+
+
+def _not_pushed(state: str, link: str | None) -> dict:
+    """The answer for a message this call did not push."""
+    return {"status": 1, "request": "", "link": link, "state": state}
+
+
 async def deliver(
     title: str,
     message: str,
@@ -218,31 +333,76 @@ async def deliver(
     ttl: int | None = None,
     kind: str | None = None,
     refs: dict[str, Any] | None = None,
+    *,
+    subjects: list[str] | None = None,
+    level: int | None = None,
+    buzz_id: str | None = None,
+    answer: buzzes.Answer | None = None,
+    at_priority: Priority | None = None,
 ) -> dict:
-    """Send to the phone: a plain notification, or one that links to a stored item.
-
-    With a known `kind`, its rule replaces priority, ttl, url and url_title; an unknown one is
-    logged and sent with the caller's own fields. Images Pushover can take ride along as the
-    attachment. A document, or a file Pushover can't attach, is stored and the notification's
-    button opens its page; the caller's own `url` is kept as a button on that page. Shared by
-    REST and the MCP `send_to_phone` tool.
-    """
-    if known := notices.known_kind(kind):
-        priority, ttl, url, url_title = apply_rule(known, refs or {})
-    elif kind:
+    """Send to the phone if Sazed lets it buzz, storing a document or file behind a page first."""
+    # pinned by test_a_batch_that_grew_goes_out_under_the_same_buzz_id
+    sending = (buzz_id or "", title, message)
+    if buzz_id and _sent_lately(sending):
+        return _not_pushed("buzzed", None)
+    refs = refs or {}
+    known = notices.known_kind(kind)
+    ruled = known is not None and known != notices.Kind.ASKED
+    if ruled:
+        priority, ttl, rule_url, url_title = apply_rule(known, refs)
+        if not buzz_id:
+            url = rule_url
+    elif kind and not known:
         logger.warning("Notice %r has unknown kind %r; sent without a rule", title, kind)
+    if buzz_id:
+        url = _from_console(url)
+        url_title = url_title if url else None
+    asking = not buzz_id and answer is None
+
     attachment = None
     if file and file[2] in IMAGE_TYPES and len(file[1]) <= PUSHOVER_ATTACHMENT_MAX:
         attachment, file = file, None
 
-    link = None
-    if document or file:
-        item_id = await _store_item(title, document, url, file)
-        link = item_url(item_id)
+    direct = url, url_title
+    image = attachment if asking and settings.sazed_url else None
+    link = await _page_for(title, document, url, file, image)
+    if link:
         url, url_title = link, "Open"
+        if document or file:
+            direct = url, url_title
 
-    data = await send_pushover(title, message, priority, url, url_title, attachment, ttl)
-    return {"status": data["status"], "request": data["request"], "link": link}
+    if asking:
+        answer = await buzzes.ask(
+            kind or notices.Kind.ASKED, subjects or [], level, title, message, refs, url
+        )
+    answer = answer or buzzes.NO_ANSWER
+    if answer.state in ("waiting", "held"):
+        return _not_pushed(answer.state, link)
+    if ruled and (buzz_id or answer.state == "buzzed"):
+        priority = max(priority, Priority.NORMAL)
+    if at_priority is not None:
+        priority = at_priority
+    if answer.state is None:
+        url, url_title = direct
+        link = link if document or file else None
+    else:
+        message, url = _as_buzz(answer, message, url)
+
+    data = await _send_or_hand_back(
+        answer.id if asking else None,
+        title,
+        message,
+        priority,
+        url,
+        url_title,
+        attachment,
+        ttl,
+    )
+    if data is None:
+        return _not_pushed("waiting", link)
+    if buzz_id:
+        _went_out[sending] = datetime.now(UTC)
+    return {"status": data["status"], "request": data["request"], "link": link, "state": "buzzed"}
 
 
 def _decode_attachment(body: NotificationRequest) -> tuple[str, bytes, str] | None:
@@ -272,6 +432,9 @@ async def send_notification(notification: NotificationRequest):
         notification.ttl,
         notification.kind,
         notification.refs,
+        subjects=notification.subjects,
+        level=notification.level,
+        buzz_id=notification.buzz_id,
     )
 
 

@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     # GitHub
     github_token: str = ""
     github_owner: str = "tharpep"  # Default owner for repo-scoped requests
-    # Sazed (CT 106), for the MCP job tools (research, second opinions, code tasks).
+    # Sazed (CT 106), for the MCP job tools and for asking whether a phone message may buzz.
     sazed_url: str = ""
     sazed_api_key: str = ""
     vault_url: str = ""

@@ -63,7 +63,9 @@ async def _fetch_task_lists() -> list[TaskList]:
     return [TaskList(id=item["id"], title=item["title"]) for item in items]
 
 
-async def _fetch_tasks_from_list(list_id: str, list_name: str, include_completed: bool = False) -> list[Task]:
+async def _fetch_tasks_from_list(
+    list_id: str, list_name: str, include_completed: bool = False
+) -> list[Task]:
     """Fetch tasks from a specific list, following pagination until exhausted."""
     items: list[dict] = []
     page_token: str | None = None
@@ -83,7 +85,9 @@ async def _fetch_tasks_from_list(list_id: str, list_name: str, include_completed
         )
 
         if response.status_code != 200:
-            return []
+            raise HTTPException(
+                502, f"Google Tasks API error: {parse_google_error(response.text)}"
+            )
 
         data = response.json()
         items.extend(data.get("items", []))

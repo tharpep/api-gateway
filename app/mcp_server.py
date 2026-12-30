@@ -389,6 +389,9 @@ async def send_to_phone(
 ) -> dict[str, Any]:
     """Push something to Pryce's phone through Pushover.
 
+    A message may wait until morning or be held back instead of buzzing now: `state` in the
+    result says buzzed, waiting or held. Don't send a waiting or held one again.
+
     Keep `title` to a few words (it must fit one line) and `message` to a sentence or two.
     Put a link in `url` (a tap-able button, up to 512 characters), not in the text; `url_title`
     labels the button (up to 100). `ttl` deletes the message from the phone after that many

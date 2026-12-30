@@ -575,7 +575,7 @@ async def delete_money_in(money_in_id: UUID) -> None:
 
 
 @router.get("/upcoming")
-async def upcoming_bills(days: Days = 30) -> list[dict]:
+async def upcoming_bills(days: Days = 30, unpriced: bool = False) -> list[dict]:
     """The chat FinanceWidget and the get_upcoming_bills tool read this shape."""
     today = _today()
     await store.ensure_dues(today, days)
@@ -584,7 +584,7 @@ async def upcoming_bills(days: Days = 30) -> list[dict]:
         {
             "id": str(d["id"]),
             "name": d["name"],
-            "amount": float(d["amount"]),
+            "amount": None if d["amount"] is None else float(d["amount"]),
             "frequency": d["cadence"] or "once",
             "due_date": d["due_date"].isoformat(),
             "category": _due_category(d),
@@ -592,7 +592,7 @@ async def upcoming_bills(days: Days = 30) -> list[dict]:
             "variable_amount": d["approx"],
         }
         for d in sorted(dues, key=lambda d: (d["due_date"], d["name"]))
-        if d["amount"] is not None
+        if unpriced or d["amount"] is not None
     ]
 
 

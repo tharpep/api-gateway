@@ -29,6 +29,7 @@ def sent(monkeypatch):
     monkeypatch.setattr(settings, "pushover_api_token", "t")
     monkeypatch.setattr(settings, "console_url", CONSOLE + "/")
     monkeypatch.setattr(settings, "alerts_enabled", True)
+    monkeypatch.setattr(settings, "sazed_url", "")
     return calls
 
 
@@ -40,6 +41,11 @@ def test_every_kind_has_a_rule_and_none_is_emergency():
     """A new kind without a rule fails here, and so does one that repeats until acknowledged."""
     assert set(notices.RULES) == set(Kind)
     assert all(r.priority != Priority.EMERGENCY for r in notices.RULES.values())
+
+
+@pytest.mark.parametrize("kind", ["bill", "task", "session_quiet", "asked"])
+def test_the_kinds_sazed_adds_are_in_the_table(kind):
+    assert notices.known_kind(kind) in notices.RULES
 
 
 @pytest.mark.parametrize(

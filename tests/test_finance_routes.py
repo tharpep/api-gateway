@@ -138,6 +138,13 @@ def test_upcoming_keeps_the_widget_shape_skips_null_amounts_and_sorts(api):
     assert body[1]["frequency"] == "monthly"
     assert body[1]["category"] == "housing"
     assert body[1]["type"] == "bill"
+
+    everything = api.get("/finance/upcoming?days=30&unpriced=true").json()
+    assert [(d["name"], d["amount"]) for d in everything] == [
+        ("Tax", 40.0),
+        ("Phone", None),
+        ("Rent", 900.0),
+    ]
     assert body[1]["variable_amount"] is True
 
 

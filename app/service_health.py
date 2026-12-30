@@ -284,14 +284,15 @@ async def poll_once() -> None:
 
 async def _run_alerts(transitions: list, container_rows: list[dict] | None) -> None:
     """Alerts never break the poll cycle; each step logs and moves on."""
-    await alerts.send_unsent()
+    covered = alerts.note_recovered(transitions)
     if transitions:
         try:
             # Mute and maintenance live in Postgres; if it's down, get_states() returns None
             # and the alert goes out anyway (Postgres itself may be what's down).
-            await alerts.outages(transitions, await get_states())
+            await alerts.outages(transitions, await get_states(), covered)
         except Exception:
             logger.warning("Outage alert failed", exc_info=True)
+    await alerts.send_unsent()
     try:
         await alerts.disks(container_rows)
     except Exception:
@@ -329,6 +330,8 @@ def start() -> None:
 async def stop() -> None:
     if _task is not None:
         _task.cancel()
+        await asyncio.wait([_task])
+    await alerts.take_back_waiting()
 
 
 def snapshot() -> tuple[dict[str, dict[str, Any]], datetime | None, bool]:

@@ -2,20 +2,23 @@
 
 A sender names the kind and the ids it has (`refs`); the rule decides the priority, whether the
 notice clears itself (Pushover's `ttl`), the button's label and which console screen it opens.
-Senders never pass these themselves, so changing how a kind behaves is one edit here.
+Only `asked` keeps the sender's own. Whether a notice buzzes at all is Sazed's answer
+(app/buzzes.py).
 
-The rules follow My-AI plans/mods-widgets-2026-11-20/phone-notifications.md. Questions and
-breakage stay until read. Routine news is quiet and deletes itself after a day. A merge call rings
-like a decision but also clears after a day, so a stale "PR ready" never lingers. Nothing is
-emergency priority: it repeats until acknowledged, and Pushover ignores `ttl` there.
+The rules follow My-AI plans/mods-widgets-2026-11-20/phone-notifications.md. Routine news is quiet
+unless Sazed passed it, and deletes itself after a day. So does a merge call, so a stale "PR ready"
+never lingers. Nothing is emergency priority: it repeats until acknowledged, and ignores `ttl`.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from urllib.parse import quote
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 DAY = 86_400
 
@@ -41,6 +44,10 @@ class Kind(StrEnum):
     SPEND_WARNING = "spend_warning"
     JOB_DONE = "job_done"
     ROUTINE = "routine"
+    SESSION_QUIET = "session_quiet"
+    BILL = "bill"
+    TASK = "task"
+    ASKED = "asked"
 
 
 class Target(StrEnum):
@@ -110,6 +117,10 @@ RULES: dict[Kind, Rule] = {
     Kind.SPEND_WARNING: Rule(Priority.NORMAL, None, "Open usage", (), Target.USAGE),
     Kind.JOB_DONE: Rule(Priority.LOW, DAY, "Open result", (Target.JOB,), Target.RUNS),
     Kind.ROUTINE: Rule(Priority.LOW, DAY, "Open", (Target.CARD, Target.JOB, Target.AUTOMATION)),
+    Kind.SESSION_QUIET: Rule(Priority.LOW, DAY, "Open", (), Target.RUNS),
+    Kind.BILL: Rule(Priority.NORMAL, None, "Open", (Target.URL,)),
+    Kind.TASK: Rule(Priority.NORMAL, None, "Open", (Target.URL,)),
+    Kind.ASKED: Rule(Priority.NORMAL, None, "Open", ()),
 }
 
 
@@ -140,6 +151,17 @@ def check_refs(refs: dict[str, object]) -> dict[Target, str]:
             raise ValueError(f"ref {key!r} is not a valid id")
         out[target] = value
     return out
+
+
+def checked_refs(refs: dict[str, object]) -> dict[Target, str]:
+    """The refs that pass check_refs; each bad one is logged and dropped."""
+    checked: dict[Target, str] = {}
+    for key, value in refs.items():
+        try:
+            checked |= check_refs({key: value})
+        except ValueError as e:
+            logger.warning("Dropped a ref: %s", e)
+    return checked
 
 
 def _target_url(target: Target, ref: str | None) -> str:
