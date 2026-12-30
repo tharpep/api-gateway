@@ -1695,7 +1695,8 @@ async def board_project_map_save(
     lines (120 each) on what works today; "picture", {"src":
     "attachments/2026-12/<name>-1.webp", "caption"} for an image already in the vault (caption
     120); "quote", {"text", "from"} (400 and 80).
-    A link is "you > memory", between two parts where neither holds the other, each once.
+    A link is two part ids with " > " between, such as "you > memory", where neither part holds
+    the other, each link once.
     At most 40 parts and 60 links. No other fields.
     road is the slug of the plan whose map gives the steps. Every save replaces the whole map,
     so pass map.road back to keep it. Left out, the steps come from the project's own plan or
@@ -2049,7 +2050,8 @@ async def plan_map_patch(
     "from->to", or an empty lane. A patch that removes or replaces more than half the stops
     needs a reason starting with "rewrite:". agent is your name (lowercase a-z 0-9 . _ -).
     On a stop, needs says what it needs from Pryce (60 characters) and shows it as waiting on him;
-    set it to null once he has answered. part names the part of the project's map it changes."""
+    set it to null once he has answered. part is the id of the part of the project's map it
+    changes, from board_project_map."""
     return await _sazed(
         "POST",
         f"/board/plans/{ids.slug(slug)}/map",
