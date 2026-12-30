@@ -1707,6 +1707,12 @@
                     "null"
                   ]
                 },
+                "latest_update_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "steps": {
                   "type": "array",
                   "items": {
@@ -2699,6 +2705,12 @@
             "type": "string"
           },
           "latest_update": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_update_at": {
             "type": [
               "string",
               "null"

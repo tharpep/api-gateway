@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl
 import httpx
 import pytest
 
-from app import alerts, http_client
+from app import alerts, http_client, mcp_server
 from app.config import settings
 
 SAZED = "http://sazed.test"
@@ -107,6 +107,47 @@ class Wire:
         if isinstance(answer, httpx.Response):
             return answer
         return httpx.Response(200, json=answer)
+
+
+class SazedRoutes:
+    """Sazed by route, behind a real httpx client; a route's answer may be a list, used in turn."""
+
+    def __init__(self) -> None:
+        self.routes: dict[tuple[str, str], object] = {}
+        self.requests: list[httpx.Request] = []
+
+    def on(self, method: str, path: str, payload: object, status: int = 200) -> None:
+        self.routes[method, path] = (status, payload)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        key = (request.method, request.url.path)
+        status, payload = self.routes.get(key, (404, {"detail": "no such route"}))
+        if callable(payload):
+            payload = payload()
+        return httpx.Response(status, json=payload)
+
+    @property
+    def calls(self) -> list[tuple[str, str]]:
+        return [(r.method, r.url.path) for r in self.requests]
+
+    @property
+    def writes(self) -> list[tuple[str, str, object]]:
+        return [
+            (r.method, r.url.path, json.loads(r.content))
+            for r in self.requests
+            if r.method != "GET"
+        ]
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    """The real _sazed against SazedRoutes, so URL normalisation is httpx's own."""
+    fake = SazedRoutes()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
+    monkeypatch.setattr(mcp_server, "get_client", lambda: client)
+    monkeypatch.setattr(settings, "sazed_url", SAZED)
+    return fake
 
 
 @pytest.fixture

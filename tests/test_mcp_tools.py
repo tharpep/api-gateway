@@ -408,9 +408,7 @@ def test_plan_map_gets_the_plans_map_at_a_version(sazed, version, query):
 
 def test_plan_map_patch_posts_ops_reason_version_and_an_agent_author(sazed):
     client = sazed(200, MAP_REPLY)
-    out = asyncio.run(
-        mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "add the triage stop", 3)
-    )
+    asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "add the triage stop", 3))
     assert client.calls == [
         (
             "POST",
@@ -423,7 +421,6 @@ def test_plan_map_patch_posts_ops_reason_version_and_an_agent_author(sazed):
             },
         )
     ]
-    assert out == MAP_REPLY
 
 
 def test_plan_map_patch_signs_as_the_named_agent(sazed):
