@@ -502,6 +502,12 @@ def test_what_was_asked_for_keeps_the_callers_priority_and_label(wire, kind):
     assert (sent["priority"], sent["url"], sent["url_title"]) == (-1, wire.go(), "Read it")
 
 
+def test_a_link_with_no_label_never_shows_the_go_address(wire):
+    deliver(url=LINK)
+
+    assert (wire.pushed[0]["url"], wire.pushed[0]["url_title"]) == (wire.go(), "Open")
+
+
 def test_an_address_sazed_would_not_store_is_sent_as_it_is(wire):
     deliver(url="shortcuts://run")
 

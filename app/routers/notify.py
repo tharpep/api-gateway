@@ -310,7 +310,7 @@ async def deliver(
         link = link if document or file else None
     else:
         if url and url.lower().startswith(("https://", "http://")):
-            url = go_url(answer.id)
+            url, url_title = go_url(answer.id), url_title or "Open"
         if answer.warn:
             message = f"{_clamp(message, MESSAGE_MAX - len(WARN_LINE) - 1)}\n{WARN_LINE}"
 
