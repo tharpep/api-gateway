@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from app import activity, atlas_index
+from app import activity, atlas_index, project_lines
 from app import upstream_ids as ids
 from app.config import settings
 from app.dependencies import verify_api_key
@@ -1115,6 +1115,8 @@ def _project_brief(project: dict, cards: bool) -> dict[str, Any]:
     out = {
         k: project.get(k) for k in ("slug", "title", "state", "rank", "headline", "latest_update")
     }
+    if lines := project_lines.as_text(project):
+        out["lines"] = lines
     out["steps"] = [_step_brief(step, cards) for step in project.get("workstreams", [])]
     return out
 
@@ -1590,11 +1592,14 @@ async def board_projects(
     """Pryce's projects, each an ordered ladder of workstreams with cards hanging off them.
     Progress, the current step, "next" and "blocked" are computed from the cards; only closing a
     workstream or pausing a project is stored. Use the workstream ids here to file cards.
-    detail summary (default) gives each project's slug, title, state, rank, headline and latest
-    update, and each step's id, title, position, status and card counts; it omits summaries,
-    repos, plan pointers, progress bars, step dependencies and timestamps. full returns
-    everything, unless that passes 100,000 characters: then the lower-ranked projects come as the
-    summary and `truncated` says how many. Read-only."""
+    lines says where each project stands, as Pryce's Projects page does: what landed, what is
+    half done and the one thing next, worked out from the cards. It describes the project and
+    gives no permission: what waits for Pryce stays his.
+    detail summary (default) gives each project's slug, title, state, rank, headline, latest
+    update and lines, and each step's id, title, position, status and card counts; it omits
+    summaries, repos, plan pointers, progress bars, step dependencies and timestamps. full
+    returns everything, with lines as fields, unless that passes 100,000 characters: then the
+    lower-ranked projects come as the summary and `truncated` says how many. Read-only."""
     suffix = "?all=true" if include_closed else ""
     data = await _sazed("GET", f"/board/projects{suffix}")
     if detail == "full":
@@ -1641,10 +1646,11 @@ async def board_project(
     slug: str, detail: Literal["summary", "full"] = "summary"
 ) -> dict[str, Any]:
     """One project by slug from board_projects: its workstream ladder with every card under
-    each step. detail summary (default) gives the project's slug, title, state, rank, headline
-    and latest update, and each step's id, title, position, status and card counts with each
-    card's id, title, stage and rank; it omits what happens next, PRs, CI, jobs, repos, plan links,
-    effort, impact, step summaries and dispatch runs. full returns everything, or use
+    each step. detail summary (default) gives the project's slug, title, state, rank, headline,
+    latest update and lines (as in board_projects), and each step's id, title, position, status
+    and card counts with each card's id, title, stage and rank; it omits each card's own next
+    step, PRs, CI, jobs, repos, plan links, effort, impact, step summaries and dispatch runs.
+    full returns everything, or use
     board_card for one card. In full, each dispatch run counts its tasks by state (how the run
     ended: planned for a task with no rows yet, running, needs_input, succeeded, failed,
     timed_out, cancelled, skipped) in states, and
