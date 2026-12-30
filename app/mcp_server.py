@@ -1149,6 +1149,9 @@ def _step_written(result: dict, sent: dict, pick) -> dict[str, Any]:
     return {"project": result.get("slug"), **_written(step, sent, *_STEP_IDENTITY)}
 
 
+_CLOSED_ROWS = 500
+
+
 @mcp.tool(annotations=_READ)
 async def board_list(
     stage: Literal["inbox", "next", "doing", "needs_me", "done"] | None = None,
@@ -1158,9 +1161,11 @@ async def board_list(
 ) -> dict[str, Any]:
     """Pryce's board: every card of work with its stage and what happens next. needs_me is what's
     waiting on him; doing is in progress. Filter by stage, since inbox can be long, by project
-    (a slug from board_projects: the cards under its steps), or by text the card holds. view done,
-    dismissed or parked lists closed or parked backlog cards instead (stage is ignored). counts
-    cover the whole board. Read-only."""
+    (a slug from board_projects: the cards under its steps), or by text, ignoring case. view done,
+    dismissed or parked lists closed or parked backlog cards instead (stage is ignored). text
+    matches the title and short name on the board, and the title, summary, why and note in those
+    closed views; `truncated` there says older cards were not searched. counts cover the whole
+    board. Read-only."""
     steps = None
     if project:
         ladder = await _sazed("GET", f"/board/projects/{ids.slug(project, 'project')}")
@@ -1169,12 +1174,13 @@ async def board_list(
     def wanted(card: dict) -> bool:
         if steps is not None and card.get("workstream_id") not in steps:
             return False
-        held = (str(card.get(key) or "") for key in ("title", "summary", "why", "note"))
+        keys = ("title", "short") if view == "board" else ("title", "summary", "why", "note")
+        held = (str(card.get(key) or "") for key in keys)
         return not text or any(text.casefold() in value.casefold() for value in held)
 
     if view != "board":
-        data = await _sazed("GET", f"/backlog?view={view}&limit=500")
-        return {
+        data = await _sazed("GET", f"/backlog?view={view}&limit={_CLOSED_ROWS}")
+        out: dict[str, Any] = {
             "cards": [
                 {
                     "id": f"item:{item['id']}",
@@ -1184,6 +1190,9 @@ async def board_list(
                 if wanted(item)
             ]
         }
+        if len(data["items"]) >= _CLOSED_ROWS:
+            out["truncated"] = f"Only {_CLOSED_ROWS} cards came back; older ones were not searched."
+        return out
     data = await _sazed("GET", "/board")
     cards = [c for c in data["cards"] if (stage is None or c["stage"] == stage) and wanted(c)]
     return {
@@ -1617,6 +1626,10 @@ def _bound_dispatch(out: dict) -> None:
         tasks.pop(max(i for i, r in enumerate(ranks) if r == low))
 
 
+def _repo_name(repo: Any) -> str:
+    return str(repo).rsplit("/", 1)[-1].casefold()
+
+
 @mcp.tool(meta=_card("ProjectsWidget"), annotations=_READ)
 async def board_projects(
     include_closed: bool = False,
@@ -1629,7 +1642,8 @@ async def board_projects(
     lines says where each project stands, as Pryce's Projects page does: what landed, what is
     half done and the one thing next, worked out from the cards. It describes the project and
     gives no permission: what waits for Pryce stays his.
-    repo ("owner/name") keeps only the projects that hold that repo.
+    repo ("owner/name" or the bare name) keeps only the projects holding a repo of that name,
+    ignoring case and owner.
     detail summary (default) gives each project's slug, title, state, rank, headline,
     latest_update and latest_update_at, repos and lines, and each step's id, title, position,
     status and card counts; it omits summaries, plan pointers, progress bars, step dependencies
@@ -1639,11 +1653,8 @@ async def board_projects(
     suffix = "?all=true" if include_closed else ""
     projects = (await _sazed("GET", f"/board/projects{suffix}"))["projects"]
     if repo:
-        projects = [
-            p
-            for p in projects
-            if repo.casefold() in (str(held).casefold() for held in p.get("repos") or [])
-        ]
+        name = _repo_name(repo)
+        projects = [p for p in projects if name in map(_repo_name, p.get("repos") or [])]
     if detail == "full":
         return _bounded_full_list(projects)
     return {"projects": [_project_brief(p, cards=False) for p in projects]}
@@ -1895,7 +1906,8 @@ async def board_update_cards(updates: list[dict[str, Any]]) -> dict[str, Any]:
     """Change several backlog cards in one call. Each entry in updates is an object with card_id
     and any of the fields board_update_card takes (status, rank, note, title, summary, why,
     effort, impact, plan, plan_section, part, session, branch, pr, unlink_session). At most 50
-    entries. They are applied in order, so a rank change in one entry shifts the cards the next
+    entries. card_id is item:<uuid> or its first 8 characters.
+    They are applied in order, so a rank change in one entry shifts the cards the next
     one sees. This is not atomic: one entry failing does not stop the others, and entries
     already applied stay applied. Returns one result per entry in the same order: id, ok, and
     error (the reason) when it failed."""
@@ -2067,7 +2079,20 @@ def _plan_head(plan: dict) -> dict[str, Any]:
     return _written(plan, {}, *_PLAN_IDENTITY, "shown_version")
 
 
-_PLAN_INTRO_CHARS = 2000
+_PLAN_INTRO_CHARS = 20_000
+
+
+def _plan_rows(plan: dict) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": s.get("id"),
+            "title": s.get("title"),
+            "level": s.get("level"),
+            "characters": len(s.get("text") or ""),
+            "cards": len(s.get("cards") or []),
+        }
+        for s in plan.get("sections") or []
+    ]
 
 
 def _plan_outline(plan: dict) -> dict[str, Any]:
@@ -2075,15 +2100,7 @@ def _plan_outline(plan: dict) -> dict[str, Any]:
     return {
         **_plan_head(plan),
         **({"intro": _cut(intro, _PLAN_INTRO_CHARS)} if intro else {}),
-        "sections": [
-            {
-                "id": s.get("id"),
-                "title": s.get("title"),
-                "characters": len(s.get("text") or ""),
-                "cards": len(s.get("cards") or []),
-            }
-            for s in plan.get("sections") or []
-        ],
+        "sections": _plan_rows(plan),
     }
 
 
@@ -2094,7 +2111,7 @@ def _plan_section(plan: dict, section: str) -> dict[str, Any]:
         known = ", ".join(str(s.get("id")) for s in sections) or "none"
         raise ToolError(f"No section {section!r} in this plan; its sections are: {known}")
     cards = [{k: c.get(k) for k in ("id", "title", "stage")} for c in found.get("cards") or []]
-    shown = {k: found.get(k) for k in ("id", "title", "text")}
+    shown = {k: found.get(k) for k in ("id", "title", "level", "text")}
     return {**_plan_head(plan), "section": {**shown, "cards": cards}}
 
 
@@ -2103,26 +2120,29 @@ async def plan_read(
     slug: str, version: int | None = None, section: str | None = None, outline: bool = False
 ) -> dict[str, Any]:
     """One plan at a version (default the newest). outline true gives its title, state, version,
-    intro (the text before the first heading) and each section's id, title, characters and card
-    count. section (an id) gives that section's text and cards. With neither, the whole plan: its
-    markdown body, sections and filed cards. A plan over 60,000 characters comes as the outline,
-    so ask for a section; one with no headings comes as its body, cut at that length. The board's
-    plan is the one to follow: it beats any copy in a repo or a prompt. Read it before changing
-    it, and pass its version to plan_save."""
+    intro (the text before the first heading) and each section's id, title, heading level,
+    characters and card count. section (an id) gives that section's level, text and cards. With
+    neither, the whole plan: its markdown body, sections and filed cards. Past 60,000 characters
+    it comes as the body and the outline's sections; when the body alone passes that, as the
+    outline, so ask for a section, and a plan with no headings as its body, cut there.
+    shown_version is the version you read and version the newest: save on version only after
+    reading the newest. The board's plan is the one to follow: it beats any copy in a repo or a
+    prompt. Read it before changing it."""
     suffix = f"?version={version}" if version else ""
     plan = await _sazed("GET", f"/board/plans/{ids.slug(slug)}{suffix}")
     if section:
         return _plan_section(plan, section)
     if outline:
         return _plan_outline(plan)
-    if len(pydantic_core.to_json(plan, fallback=str)) <= _PLAN_CHARS:
+    if len(pydantic_core.to_json(plan, fallback=str).decode()) <= _PLAN_CHARS:
         return plan
+    body = plan.get("body") or ""
+    if len(body) <= _PLAN_CHARS:
+        return {**_plan_head(plan), "body": body, "sections": _plan_rows(plan)}
     if not plan.get("sections"):
-        body = plan.get("body") or ""
-        cut = "cut at 60,000 characters" if len(body) > _PLAN_CHARS else "alone"
-        note = f"This plan is too long to send whole and has no headings; here is its body, {cut}."
+        note = "This plan has no headings to ask for; here is its body, cut at 60,000 characters."
         return {**_plan_head(plan), "body": _cut(body, _PLAN_CHARS), "truncated": note}
-    note = "The whole plan is over 60,000 characters; ask for one part with section=<id>."
+    note = "The plan's body is over 60,000 characters; ask for one part with section=<id>."
     return {**_plan_outline(plan), "truncated": note}
 
 
@@ -2158,21 +2178,26 @@ async def plan_map(slug: str, version: int | None = None) -> dict[str, Any]:
     return await _sazed("GET", f"/board/plans/{ids.slug(slug)}/map{suffix}")
 
 
+def _field(value: Any, key: str) -> Any:
+    return value.get(key) if isinstance(value, dict) else None
+
+
 def _changed_ids(ops: list[dict[str, Any]]) -> list[str]:
-    """The lane, stop and edge ids a map patch's ops named, each once."""
+    """The lane, stop and edge ids a map patch's ops named, each once; an odd op names none."""
     named: list[Any] = []
     for op in ops:
-        kind = op.get("op")
+        kind = _field(op, "op")
         if kind == "put_map":
-            whole = op.get("map") or {}
-            named += [i.get("id") for k in ("lanes", "stops") for i in whole.get(k) or []]
+            for key in ("lanes", "stops"):
+                items = _field(_field(op, "map"), key)
+                named += [_field(i, "id") for i in items] if isinstance(items, list) else []
         elif kind in ("put_lane", "put_stop"):
-            named.append((op.get(kind.removeprefix("put_")) or {}).get("id"))
+            named.append(_field(_field(op, kind.removeprefix("put_")), "id"))
         elif kind == "put_edge":
-            edge = op.get("edge") or {}
-            named.append(f"{edge.get('from')}->{edge.get('to')}")
+            ends = [_field(_field(op, "edge"), end) for end in ("from", "to")]
+            named.append("->".join(ends) if all(isinstance(e, str) for e in ends) else None)
         else:
-            named.append(op.get("id"))
+            named.append(_field(op, "id"))
     return list(dict.fromkeys(i for i in named if isinstance(i, str)))
 
 
@@ -2194,11 +2219,12 @@ async def plan_map_patch(
     On a stop, needs says what it needs from Pryce (60 characters) and shows it as waiting on him;
     set it to null once he has answered. part is the id of the part of the project's map it
     changes, from board_project_map.
-    The answer is the slug, title, state, new version, the ids changed and the map's problems."""
-    path = f"/board/plans/{ids.slug(slug)}"
+    The answer is the slug, new version, changed (the ids the ops named) and the map's
+    problems."""
+    changed = _changed_ids(ops)
     patched = await _sazed(
         "POST",
-        f"{path}/map",
+        f"/board/plans/{ids.slug(slug)}/map",
         {
             "ops": ops,
             "author": _actor(agent),
@@ -2206,16 +2232,10 @@ async def plan_map_patch(
             "expected_version": expected_version,
         },
     )
-    try:
-        plan = await _sazed("GET", path)
-    except ToolError:
-        plan = {}
     return {
         "slug": slug,
-        "title": plan.get("title"),
-        "state": plan.get("state"),
         "version": patched.get("version"),
-        "changed": _changed_ids(ops),
+        "changed": changed,
         "problems": (patched.get("map") or {}).get("problems") or [],
     }
 
