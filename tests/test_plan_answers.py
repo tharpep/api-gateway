@@ -252,3 +252,22 @@ def test_a_map_patch_answers_with_the_plan_the_ids_changed_and_its_problems(rout
 
 def test_a_map_patch_with_nothing_wrong_reports_no_problems(routes):
     assert _patch(routes, [])["problems"] == []
+
+
+@pytest.mark.parametrize(("chars", "kept"), [(0, None), (4, 4), (5000, 2000)])
+def test_an_outline_carries_the_text_before_the_first_heading_cut(routes, chars, kept):
+    routes.on("GET", PLAN, _plan() | {"preamble": "w" * chars})
+    intro = _read(outline=True).get("intro")
+    assert intro is None if kept is None else len(intro) <= kept and intro.startswith("www")
+
+
+@pytest.mark.parametrize(("chars", "cut"), [(40_000, False), (70_000, True)])
+def test_a_long_plan_with_no_headings_comes_back_as_its_body(routes, chars, cut):
+    body = "word " * (chars // 5)
+    plan = _plan() | {"body": body, "preamble": body, "sections": []}
+    routes.on("GET", PLAN, plan)
+    out = _read()
+    assert out["version"] == 7
+    assert (len(out["body"]) < len(body.rstrip())) is cut
+    assert len(out["body"]) <= 60_000
+    assert out["truncated"]

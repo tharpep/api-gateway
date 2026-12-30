@@ -31,6 +31,7 @@ PROJECTS = [
         "state": "active",
         "rank": rank,
         "repos": repos,
+        "latest_update_at": f"2026-12-0{rank}T10:00:00Z",
         "workstreams": [{"id": step, "title": "Step", "position": 1, "status": "next"}],
     }
     for rank, (slug, step, repos) in enumerate(
@@ -130,8 +131,11 @@ def test_board_projects_narrows_to_the_projects_that_hold_a_repo(board, repo, ex
     assert [p["slug"] for p in _projects(repo=repo)] == expected
 
 
-def test_the_project_summary_carries_repos(board):
-    assert [p["repos"] for p in _projects()] == [p["repos"] for p in PROJECTS]
+@pytest.mark.parametrize("key", ["repos", "latest_update_at"])
+def test_the_project_summaries_carry_repos_and_the_notes_date(board, key):
+    assert [p[key] for p in _projects()] == [p[key] for p in PROJECTS]
+    one = asyncio.run(mcp_server.board_project("trail"))
+    assert one[key] == PROJECTS[0][key]
 
 
 def test_the_repo_filter_applies_to_the_full_list(board):
