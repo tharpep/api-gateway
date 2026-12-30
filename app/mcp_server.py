@@ -1660,7 +1660,7 @@ def _map_brief(data: dict) -> dict[str, Any]:
     out["cards_without_a_part"] = [
         {k: card.get(k) for k in ("id", "title", "status")}
         for card in data.get("cards", [])
-        if not card.get("part")
+        if not card.get("part") and card.get("status") != "done"
     ]
     return out
 
@@ -1668,9 +1668,10 @@ def _map_brief(data: dict) -> dict[str, Any]:
 @mcp.tool(annotations=_READ)
 async def board_project_map(slug: str) -> dict[str, Any]:
     """A project's map: the parts it is made of and their links, which the console draws as
-    boxes under the road of steps. Also gives that road, the cards with no part yet, and
-    problems to fix. map is null when nobody has written one. Read it before
-    board_project_map_save."""
+    boxes under the road of steps. Also gives that road, the open cards with no part yet, and
+    problems to fix. map is null when nobody has written one, and map.road is the plan it
+    names. The road can hold cards of other projects; those take a part only from their own
+    project's map. Read this before board_project_map_save."""
     return _map_brief(await _sazed("GET", f"/board/projects/{ids.slug(slug)}/map"))
 
 
@@ -1685,13 +1686,20 @@ async def board_project_map_save(
     """Save a project's whole map, with the version you read (0 for the first). The console picks
     every position, size and colour, so write only what the project is made of, in words Pryce
     would use: about 5 to 20 parts, most important first.
-    A part is {"id": "memory", "name": "Memory", "what": "What stays, what comes back"}. Add
-    "in": "<id>" to put it inside another part. Add "at": "left" for what comes in, "right" for
-    what it reaches out to, or "below" for what holds it up; the rest sits in the middle.
-    Optional, shown when Pryce opens the part: "now", up to 4 short lines on what works today;
-    "picture", {"src", "caption"} with a vault attachment path; "quote", {"text", "from"}.
-    A link is "you > memory". road is the slug of the plan whose map gives the steps; left out,
-    it is the project's own plan or its workstreams.
+    A part is {"id": "memory", "name": "Memory", "what": "What stays, what comes back"}: an id
+    of a-z, 0-9 and - (40), a name (40 characters) and what it is (80).
+    A part takes one of these, or neither and sits in the middle: "in": "<id>" puts it inside
+    another part, 3 levels at most; "at" is "left" for what comes in, "right" for what the
+    project reaches out to, "below" for what holds it up.
+    Shown when Pryce opens the part, each left out when there is nothing to show: "now", up to 4
+    lines (120 each) on what works today; "picture", {"src":
+    "attachments/2026-12/<name>-1.webp", "caption"} for an image already in the vault (caption
+    120); "quote", {"text", "from"} (400 and 80).
+    A link is "you > memory", between two parts where neither holds the other, each once.
+    At most 40 parts and 60 links. No other fields.
+    road is the slug of the plan whose map gives the steps. Every save replaces the whole map,
+    so pass map.road back to keep it. Left out, the steps come from the project's own plan or
+    its workstreams. Read problems in the answer: it names a road or a part that doesn't fit.
     Then give each open card its part with board_update_cards."""
     project_map: dict[str, Any] = {"parts": parts, "links": links}
     if road:
@@ -2040,8 +2048,8 @@ async def plan_map_patch(
     merges into the item with that id or adds it. remove takes a stop id, an edge as
     "from->to", or an empty lane. A patch that removes or replaces more than half the stops
     needs a reason starting with "rewrite:". agent is your name (lowercase a-z 0-9 . _ -).
-    On a stop, needs says in a few words what it needs from Pryce and shows it as waiting on him,
-    and part names the part of the project's map it changes when its cards don't say."""
+    On a stop, needs says what it needs from Pryce (60 characters) and shows it as waiting on him;
+    set it to null once he has answered. part names the part of the project's map it changes."""
     return await _sazed(
         "POST",
         f"/board/plans/{ids.slug(slug)}/map",

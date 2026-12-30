@@ -489,6 +489,7 @@ PROJECT_MAP = {
     "cards": [
         {"id": "item:1", "title": "Open the gate", "status": "next", "part": "you"},
         {"id": "item:2", "title": "Paint the sign", "status": "next", "part": None},
+        {"id": "item:3", "title": "Hang the gate", "status": "done", "part": None},
     ],
     "problems": [],
 }
@@ -503,7 +504,7 @@ PROJECT_MAP_BRIEF = {
 }
 
 
-def test_a_project_map_lists_only_the_cards_with_no_part(sazed):
+def test_a_project_map_lists_only_the_open_cards_with_no_part(sazed):
     client = sazed(200, PROJECT_MAP)
     assert asyncio.run(mcp_server.board_project_map("trail-map")) == PROJECT_MAP_BRIEF
     assert client.calls == [("GET", "http://sazed.test/board/projects/trail-map/map", None)]
@@ -530,7 +531,9 @@ def test_updating_a_card_sets_or_clears_its_part(sazed, part, sent):
 def test_filing_a_card_names_its_part(sazed):
     client = sazed(201, {"id": UUID, "title": "Open the gate", "status": "new"})
     asyncio.run(mcp_server.board_file_card("Open the gate", UUID, part="you"))
+    asyncio.run(mcp_server.board_file_card("Open the gate", UUID))
     assert client.calls[0][2]["part"] == "you"
+    assert "part" not in client.calls[1][2]
 
 
 def test_server_instructions_fit_the_cap():
