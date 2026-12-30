@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from app import activity, atlas_index
+from app import activity, atlas_index, project_lines
 from app import upstream_ids as ids
 from app.config import settings
 from app.dependencies import verify_api_key
@@ -1115,6 +1115,8 @@ def _project_brief(project: dict, cards: bool) -> dict[str, Any]:
     out = {
         k: project.get(k) for k in ("slug", "title", "state", "rank", "headline", "latest_update")
     }
+    if lines := project_lines.as_text(project.get("lines")):
+        out["lines"] = lines
     out["steps"] = [_step_brief(step, cards) for step in project.get("workstreams", [])]
     return out
 
@@ -1590,11 +1592,13 @@ async def board_projects(
     """Pryce's projects, each an ordered ladder of workstreams with cards hanging off them.
     Progress, the current step, "next" and "blocked" are computed from the cards; only closing a
     workstream or pausing a project is stored. Use the workstream ids here to file cards.
-    detail summary (default) gives each project's slug, title, state, rank, headline and latest
-    update, and each step's id, title, position, status and card counts; it omits summaries,
-    repos, plan pointers, progress bars, step dependencies and timestamps. full returns
-    everything, unless that passes 100,000 characters: then the lower-ranked projects come as the
-    summary and `truncated` says how many. Read-only."""
+    lines says where each project stands, as Pryce's Projects page does: what landed, what is
+    half done and the one thing next, worked out from the cards.
+    detail summary (default) gives each project's slug, title, state, rank, headline, latest
+    update and lines, and each step's id, title, position, status and card counts; it omits
+    summaries, repos, plan pointers, progress bars, step dependencies and timestamps. full
+    returns everything, unless that passes 100,000 characters: then the lower-ranked projects
+    come as the summary and `truncated` says how many. Read-only."""
     suffix = "?all=true" if include_closed else ""
     data = await _sazed("GET", f"/board/projects{suffix}")
     if detail == "full":
