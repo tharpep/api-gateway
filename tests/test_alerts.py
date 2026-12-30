@@ -611,3 +611,36 @@ def test_a_hanging_pushover_is_tried_once_for_all_the_disks(wire, monkeypatch):
 
     assert len(wire.questions) == 2
     assert len(tries) == 1
+
+
+@pytest.mark.parametrize("answer", ["buzzed", None], ids=["lets it buzz", "does not answer"])
+def test_a_recovery_is_told_once_when_the_down_alert_never_went_out(wire, proxmox, answer):
+    wire.push_failure = httpx.Response(500, text="boom")
+    cycle((SAZED, False))
+    wire.push_failure = None
+    if answer is None:
+        wire.answer = httpx.ReadTimeout("timed out")
+    cycle((SAZED, True))
+
+    assert [p["title"] for p in wire.pushed] == ["Was down, now back: Sazed"]
+
+
+def test_a_new_outage_is_asked_about_before_an_older_alert_is_sent(wire, proxmox):
+    proxmox.pools = pool(OVER_BOTH_LINES)
+    wire.push_failure = httpx.Response(500, text="boom")
+    cycle()
+    wire.log.clear()
+    cycle((SAZED, False))
+
+    assert wire.log[0] == "ask"
+
+
+def test_a_clear_sazed_did_not_take_is_tried_at_a_stop(wire, proxmox):
+    wire.clear_failure = httpx.Response(500, text="boom")
+    cycle((SAZED, True))
+    wire.clear_failure = None
+    wire.clears.clear()
+
+    asyncio.run(service_health.stop())
+
+    assert cleared(wire.clears)["service:sazed"] == {"service_down", "app_down"}

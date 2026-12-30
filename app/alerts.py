@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -169,14 +170,14 @@ async def send_unsent() -> None:
 
 
 async def take_back_waiting() -> None:
-    """At a stop: have Sazed forget whatever has not gone out."""
+    """At a stop: hand Sazed whatever has not gone out, and the clears it has not taken."""
     waiting = list(_unsent)
     _unsent.clear()
-    await asyncio.gather(buzzes.retry_unsent(), *(_take_back(a) for a in waiting))
+    await asyncio.gather(_send_clears(), buzzes.retry_unsent(), *(_take_back(a) for a in waiting))
 
 
-def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> None:
-    """Reword each waiting down alert whose services are all back, in place of their recoveries."""
+def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> set[str]:
+    """Reword each waiting down alert whose services are all back; the subjects that covers."""
     back = {f"service:{s.id}" for s, up, _ in transitions if up}
     covered: set[str] = set()
     for alert in _unsent:
@@ -189,6 +190,7 @@ def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> None:
     said = [a for a in _unsent if a.kind == Kind.RECOVERED and a.subjects]
     for alert in [a for a in said if a.subjects <= covered]:
         _unsent.remove(alert)
+    return covered
 
 
 def _quiet(service_id: str, states: dict[str, dict[str, Any]] | None, now: datetime) -> bool:
@@ -203,13 +205,14 @@ def _quiet(service_id: str, states: dict[str, dict[str, Any]] | None, now: datet
 async def outages(
     transitions: list[tuple[ServiceDef, bool, str]],
     states: dict[str, dict[str, Any]] | None,
+    covered: Collection[str] = (),
 ) -> None:
-    """transitions: (service, now_up, detail) for every confirmed change this cycle."""
+    """Tell each confirmed (service, now_up, detail), but not a recovery already `covered`."""
     await _clear([f"service:{s.id}" for s, up, _ in transitions if up], *_DOWN_KINDS)
     now = datetime.now(UTC)
     loud = [(s, up, d) for s, up, d in transitions if not _quiet(s.id, states, now)]
     down = [(s, d) for s, up, d in loud if not up]
-    back = [s for s, up, _ in loud if up]
+    back = [s for s, up, _ in loud if up and f"service:{s.id}" not in covered]
 
     if down:
         lines = [f"{s.name}: {d}" for s, d in down]

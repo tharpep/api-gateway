@@ -41,7 +41,7 @@ URL_MAX = 512
 WARN_LINE = "Leave this one alone too and these go quiet."
 IMAGE_STORE_SECONDS = 3.0
 RESEND_GUARD = timedelta(hours=1)
-_went_out: dict[str, datetime] = {}
+_went_out: dict[tuple[str, str, str], datetime] = {}
 
 
 class NotificationRequest(BaseModel):
@@ -255,13 +255,15 @@ async def _page_for(
     """The page for what a message can't carry; an image's alone is skipped if storing it fails."""
     if not (body or file or image):
         return None
-    optional = not (body or file)
+    if body or file:
+        return item_url(await _store_item(title, body, link, file or image))
+    storing = asyncio.create_task(_store_item(title, body, link, image))
+    # pinned by test_an_image_whose_store_ignores_being_stopped_still_goes_out
+    await asyncio.wait({storing}, timeout=IMAGE_STORE_SECONDS)
+    storing.cancel()
     try:
-        async with asyncio.timeout(IMAGE_STORE_SECONDS if optional else None):
-            return item_url(await _store_item(title, body, link, file or image))
+        return item_url(storing.result())
     except Exception as e:
-        if not optional:
-            raise
         logger.warning("Image not stored, so it has no page: %s: %r", title, e)
         return None
 
@@ -307,12 +309,12 @@ async def _send_or_hand_back(buzz_id: str | None, *message: Any) -> dict | None:
         return None
 
 
-def _sent_lately(buzz_id: str) -> bool:
-    """Whether this buzz_id reached Pushover within RESEND_GUARD; older ones are forgotten."""
+def _sent_lately(sending: tuple[str, str, str]) -> bool:
+    """Whether this very message reached Pushover within RESEND_GUARD; older ones are forgotten."""
     horizon = datetime.now(UTC) - RESEND_GUARD
     for old in [key for key, at in _went_out.items() if at < horizon]:
         del _went_out[old]
-    return buzz_id in _went_out
+    return sending in _went_out
 
 
 def _not_pushed(state: str, link: str | None) -> dict:
@@ -339,7 +341,9 @@ async def deliver(
     at_priority: Priority | None = None,
 ) -> dict:
     """Send to the phone if Sazed lets it buzz, storing a document or file behind a page first."""
-    if buzz_id and _sent_lately(buzz_id):
+    # pinned by test_a_batch_that_grew_goes_out_under_the_same_buzz_id
+    sending = (buzz_id or "", title, message)
+    if buzz_id and _sent_lately(sending):
         return _not_pushed("buzzed", None)
     refs = refs or {}
     known = notices.known_kind(kind)
@@ -397,7 +401,7 @@ async def deliver(
     if data is None:
         return _not_pushed("waiting", link)
     if buzz_id:
-        _went_out[buzz_id] = datetime.now(UTC)
+        _went_out[sending] = datetime.now(UTC)
     return {"status": data["status"], "request": data["request"], "link": link, "state": "buzzed"}
 
 

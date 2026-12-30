@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 import uuid
 
 import httpx
@@ -625,3 +626,30 @@ def test_a_link_sent_with_a_buzz_id_is_labelled(wire):
     deliver(kind="asked", buzz_id="b1", url="/api/buzzes/b1/go?all=1")
 
     assert wire.pushed[0]["url_title"] == "Open"
+
+
+def test_a_batch_that_grew_goes_out_under_the_same_buzz_id(wire):
+    deliver("Brief failed", buzz_id="b1")
+    deliver("Brief failed\nA service is down", buzz_id="b1")
+
+    assert len(wire.pushed) == 2
+
+
+def test_an_image_whose_store_ignores_being_stopped_still_goes_out(wire, monkeypatch):
+    async def stuck(*_args):
+        for _ in range(2):
+            try:
+                await asyncio.sleep(0.6)
+            except asyncio.CancelledError:
+                pass
+
+    async def timed():
+        started = time.monotonic()
+        await notify.deliver("Title", "Body", file=STORED["image"]["file"])
+        return time.monotonic() - started
+
+    monkeypatch.setattr(notify, "IMAGE_STORE_SECONDS", 0.05)
+    monkeypatch.setattr(notify, "_store_item", stuck)
+
+    assert asyncio.run(timed()) < 0.5
+    assert len(wire.pushed) == 1
