@@ -82,6 +82,18 @@ def test_capture_sends_capture_id_only_when_given(http):
     assert fake.calls[1][1]["json"] == {"content": "x", "source": "console"}
 
 
+def test_capture_sends_a_return_date_only_when_given(http):
+    """A return date goes to the service as text; without one an older service still answers."""
+    fake = http.use(ok({"path": "inbox/a.md", "captured": True}))
+    body = {"content": "x", "back_on": "2027-01-02"}
+    assert http.post("/vault/capture", json=body).status_code == 201
+    assert fake.calls[0][1]["json"]["back_on"] == "2027-01-02"
+    assert http.post("/vault/capture", json={"content": "x", "back_on": None}).status_code == 201
+    assert "back_on" not in fake.calls[1][1]["json"]
+    assert http.post("/vault/capture", json=body | {"back_on": "soon"}).status_code == 422
+    assert len(fake.calls) == 2
+
+
 def test_notes_posts_notes_verb_with_read_key(http):
     """Notes passes folders, query, limit and offset, and sends only the read key."""
     fake = http.use(ok({"notes": [{"path": "notes/a.md"}], "total": 1}))
@@ -585,9 +597,24 @@ def test_notes_sends_pinned_true_with_the_query(http):
     assert fake.calls[0][1]["json"]["pinned"] is True
 
 
+def test_notes_sends_the_back_filter_only_with_the_query(http):
+    """A back=true query is passed to the service; without it the body has no back key."""
+    fake = http.use(ok({"notes": [], "total": 0}))
+    assert http.get("/vault/notes", params={"back": "true"}).status_code == 200
+    assert http.get("/vault/notes").status_code == 200
+    assert fake.calls[0][1]["json"]["back"] is True
+    assert "back" not in fake.calls[1][1]["json"]
+
+
 @pytest.mark.parametrize(
     "marks",
-    [{"pinned": True}, {"list": False}, {"pinned": False, "list": True}],
+    [
+        {"pinned": True},
+        {"list": False},
+        {"pinned": False, "list": True},
+        {"back_on": "2027-01-02"},
+        {"back_on": ""},
+    ],
 )
 def test_mark_posts_mark_verb_with_capture_key(http, marks):
     """Mark sends path and exactly the given marks, with only the capture key."""
@@ -611,6 +638,11 @@ def test_mark_posts_mark_verb_with_capture_key(http, marks):
         {"path": "inbox/a.md", "pinned": 1},
         {"path": "inbox/a.md", "list": "true"},
         {"path": "inbox/a.md", "list": 1},
+        {"path": "inbox/a.md", "back_on": "soon"},
+        {"path": "inbox/a.md", "back_on": "2027-02-30"},
+        {"path": "inbox/a.md", "back_on": True},
+        {"path": "inbox/a.md", "back_on": 0},
+        {"path": "inbox/a.md", "back_on": "2027-01-02T00:00:00"},
     ],
 )
 def test_mark_refuses_invalid_body(http, body):
