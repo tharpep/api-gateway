@@ -40,6 +40,8 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 URL_MAX = 512
 WARN_LINE = "Leave this one alone too and these go quiet."
 IMAGE_STORE_SECONDS = 3.0
+RESEND_GUARD = timedelta(hours=1)
+_went_out: dict[str, datetime] = {}
 
 
 class NotificationRequest(BaseModel):
@@ -125,6 +127,7 @@ async def send_pushover(
 
     if url:
         payload["url"] = url
+        url_title = url_title or "Open"
     if url_title:
         payload["url_title"] = _clamp(url_title, 40)
 
@@ -195,6 +198,7 @@ async def send_notice(
     level: int | None = None,
     buzz_id: str | None = None,
     answer: buzzes.Answer | None = None,
+    at_priority: Priority | None = None,
 ) -> dict:
     """Send one notice of a known kind; its rule sets priority, expiry and the link."""
     return await deliver(
@@ -207,6 +211,7 @@ async def send_notice(
         level=level,
         buzz_id=buzz_id,
         answer=answer,
+        at_priority=at_priority,
     )
 
 
@@ -278,25 +283,41 @@ def _from_console(url: str | None) -> str | None:
     return url
 
 
-def _as_buzz(
-    answer: buzzes.Answer, message: str, url: str | None, url_title: str | None
-) -> tuple[str, str | None, str | None]:
+def _as_buzz(answer: buzzes.Answer, message: str, url: str | None) -> tuple[str, str | None]:
     """The go link and the warning line on a message Sazed passed."""
     if url and _has_host(url):
-        url, url_title = go_url(answer.id), url_title or "Open"
+        url = go_url(answer.id)
     if answer.warn:
         message = f"{_clamp(message, MESSAGE_MAX - len(WARN_LINE) - 1)}\n{WARN_LINE}"
-    return message, url, url_title
+    return message, url
 
 
-async def _send_or_take_back(buzz_id: str | None, *message: Any) -> dict:
-    """send_pushover, telling Sazed to forget the buzz it was asked about if that fails."""
+async def _send_or_hand_back(buzz_id: str | None, *message: Any) -> dict | None:
+    """send_pushover; None when it failed and Sazed will send the buzz itself."""
     try:
         return await send_pushover(*message)
-    except (Exception, asyncio.CancelledError):
+    except asyncio.CancelledError:
         if buzz_id:
             await buzzes.unsent(buzz_id)
         raise
+    except Exception as e:
+        if not (buzz_id and await buzzes.unsent(buzz_id)):
+            raise
+        logger.warning("Not sent, Sazed will send buzz %s: %r", buzz_id, e)
+        return None
+
+
+def _sent_lately(buzz_id: str) -> bool:
+    """Whether this buzz_id reached Pushover within RESEND_GUARD; older ones are forgotten."""
+    horizon = datetime.now(UTC) - RESEND_GUARD
+    for old in [key for key, at in _went_out.items() if at < horizon]:
+        del _went_out[old]
+    return buzz_id in _went_out
+
+
+def _not_pushed(state: str, link: str | None) -> dict:
+    """The answer for a message this call did not push."""
+    return {"status": 1, "request": "", "link": link, "state": state}
 
 
 async def deliver(
@@ -315,8 +336,11 @@ async def deliver(
     level: int | None = None,
     buzz_id: str | None = None,
     answer: buzzes.Answer | None = None,
+    at_priority: Priority | None = None,
 ) -> dict:
     """Send to the phone if Sazed lets it buzz, storing a document or file behind a page first."""
+    if buzz_id and _sent_lately(buzz_id):
+        return _not_pushed("buzzed", None)
     refs = refs or {}
     known = notices.known_kind(kind)
     ruled = known is not None and known != notices.Kind.ASKED
@@ -349,16 +373,18 @@ async def deliver(
         )
     answer = answer or buzzes.NO_ANSWER
     if answer.state in ("waiting", "held"):
-        return {"status": 1, "request": "", "link": link, "state": answer.state}
+        return _not_pushed(answer.state, link)
     if ruled and (buzz_id or answer.state == "buzzed"):
         priority = max(priority, Priority.NORMAL)
+    if at_priority is not None:
+        priority = at_priority
     if answer.state is None:
         url, url_title = direct
         link = link if document or file else None
     else:
-        message, url, url_title = _as_buzz(answer, message, url, url_title)
+        message, url = _as_buzz(answer, message, url)
 
-    data = await _send_or_take_back(
+    data = await _send_or_hand_back(
         answer.id if asking else None,
         title,
         message,
@@ -368,6 +394,10 @@ async def deliver(
         attachment,
         ttl,
     )
+    if data is None:
+        return _not_pushed("waiting", link)
+    if buzz_id:
+        _went_out[buzz_id] = datetime.now(UTC)
     return {"status": data["status"], "request": data["request"], "link": link, "state": "buzzed"}
 
 

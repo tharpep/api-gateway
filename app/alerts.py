@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from app import activity, buzzes
 from app.config import settings
 from app.http_client import get_client
-from app.notices import Kind
+from app.notices import Kind, Priority
 from app.registry import ServiceDef, load_registry
 from app.routers import homelab
 from app.routers.github import GITHUB_API
@@ -46,6 +46,7 @@ class _Alert:
     subjects: set[str]
     still_down: set[str]
     names: str
+    priority: Priority | None = None
 
 
 _started_at = datetime.now(UTC)
@@ -139,7 +140,12 @@ async def _send_waiting() -> None:
         alert = _unsent[0]
         try:
             await send_notice(
-                alert.kind, alert.title, alert.message, alert.refs, answer=alert.answer
+                alert.kind,
+                alert.title,
+                alert.message,
+                alert.refs,
+                answer=alert.answer,
+                at_priority=alert.priority,
             )
         except HTTPException as e:
             if e.status_code == 429 or e.status_code >= 500:
@@ -169,7 +175,7 @@ async def take_back_waiting() -> None:
     await asyncio.gather(buzzes.retry_unsent(), *(_take_back(a) for a in waiting))
 
 
-async def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> None:
+def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> None:
     """Reword each waiting down alert whose services are all back, in place of their recoveries."""
     back = {f"service:{s.id}" for s, up, _ in transitions if up}
     covered: set[str] = set()
@@ -178,11 +184,11 @@ async def note_recovered(transitions: list[tuple[ServiceDef, bool, str]]) -> Non
             alert.still_down -= back
             if not alert.still_down:
                 alert.title = alert.message = f"Was down, now back: {alert.names}"
+                alert.priority = Priority.NORMAL
                 covered |= alert.subjects
     said = [a for a in _unsent if a.kind == Kind.RECOVERED and a.subjects]
     for alert in [a for a in said if a.subjects <= covered]:
         _unsent.remove(alert)
-        await _take_back(alert)
 
 
 def _quiet(service_id: str, states: dict[str, dict[str, Any]] | None, now: datetime) -> bool:

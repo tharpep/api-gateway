@@ -96,18 +96,20 @@ async def clear(kinds: list[str], subject: str) -> bool:
     return True
 
 
-async def unsent(buzz_id: str) -> None:
-    """Take back a buzz that did not go out, keeping it to try again until Sazed takes it."""
+async def unsent(buzz_id: str) -> bool:
+    """Hand back a buzz that did not go out; True when Sazed will now send it itself."""
     if not settings.sazed_url:
-        return
+        return False
     _untaken.add(buzz_id)
+    waiting = False
     try:
-        await _post(f"/buzzes/{buzz_id}/unsent")
+        waiting = (await _post(f"/buzzes/{buzz_id}/unsent"))["waiting"] is True
     except Exception as e:
         if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404):
             logger.warning("Sazed did not take back buzz %s: %r", buzz_id, e)
-            return
+            return False
     _untaken.discard(buzz_id)
+    return waiting
 
 
 async def retry_unsent() -> None:

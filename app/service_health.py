@@ -284,7 +284,7 @@ async def poll_once() -> None:
 
 async def _run_alerts(transitions: list, container_rows: list[dict] | None) -> None:
     """Alerts never break the poll cycle; each step logs and moves on."""
-    await alerts.note_recovered(transitions)
+    alerts.note_recovered(transitions)
     await alerts.send_unsent()
     if transitions:
         try:

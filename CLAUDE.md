@@ -61,13 +61,13 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
 **Fully implemented:**
 
 - `health.py` — `GET /health` and `GET /health/integrations` (both public)
-- `notify.py` — Pushover. `POST /notify` (title, message, url, url_title, ttl, `subjects`, `level`, `buzz_id`; optional `document` and base64 image) and `POST /notify/file` (multipart). Sazed is asked first (`app/buzzes.py`) unless `buzz_id` is given: waiting or held sends nothing and says so in `state`; no answer sends anyway; buzzed opens an http(s) link through the console's `/api/buzzes/<id>/go`. A known `kind` takes priority, ttl, label and link (`refs` ids: `job`, `card`, `automation`, `dispatch`, `service`, or a `url`) from its rule in `app/notices.py`; `asked`, unknown and missing kinds keep the caller's. A bad ref, a url over 512 characters or a ttl under 1 loses only itself. Documents, other files and asked-about images are stored in `phone_items` (migration 004, kept 30 days) behind `GET /notify/items/{id}` and `/items/{id}/file`; images up to 5 MB ride along as the attachment. Non-image files are always served as downloads, so uploaded HTML/SVG can't run script on this origin.
+- `notify.py` — Pushover. `POST /notify` (title, message, url, url_title, ttl, `subjects`, `level`, `buzz_id`; optional `document` and base64 image) and `POST /notify/file` (multipart). Sazed is asked first (`app/buzzes.py`) unless `buzz_id` is given (sent once an hour): waiting or held sends nothing and says so in `state`; no answer sends anyway; a failed send Sazed takes over is waiting; buzzed sends an http(s) link via `/api/buzzes/<id>/go`. A known `kind` takes priority, ttl, label and link (`refs` ids: `job`, `card`, `automation`, `dispatch`, `service`, or a `url`) from its rule in `app/notices.py`; `asked`, unknown and missing kinds keep the caller's. A bad ref, a url over 512 characters or a ttl under 1 loses only itself. Documents, other files and asked-about images are stored in `phone_items` (migration 004, kept 30 days) behind `GET /notify/items/{id}` and `/items/{id}/file`; images up to 5 MB ride along as the attachment. Non-image files are always served as downloads, so uploaded HTML/SVG can't run script on this origin.
 - `ai.py` — OpenAI-compatible LLM proxy (`/ai/v1/chat/completions`, `/ai/v1/chat/completions/stream`, `/ai/v1/models`)
 - `calendar.py` — Google Calendar full CRUD:
   - `GET /calendar/today`, `GET /calendar/events`, `GET /calendar/availability`
   - `POST /calendar/events`, `PATCH /calendar/events/{id}`, `DELETE /calendar/events/{id}`
 - `tasks.py` — Google Tasks full CRUD:
-  - `GET /tasks/upcoming`, `GET /tasks/lists`, `GET /tasks/lists/{list_id}/tasks`
+  - `GET /tasks/lists`, `GET /tasks/lists/{list_id}/tasks` (502 when Google refuses)
   - `POST /tasks/lists/{list_id}/tasks`, `PATCH /tasks/lists/{list_id}/tasks/{task_id}`, `DELETE /tasks/lists/{list_id}/tasks/{task_id}`
 - `email.py` — Gmail read + draft:
   - `GET /email/recent`, `GET /email/unread`, `GET /email/search`, `GET /email/messages/{id}`
@@ -104,7 +104,7 @@ Each router is a FastAPI `APIRouter`. Auth applied as a dependency on all except
   - `GET|POST /finance/charges`, `PATCH|DELETE /finance/charges/{id}` — recurring charges (kind `subscription`, `bill` or `loan`). A price change updates the charge's future scheduled dues; a schedule change or a deactivation deletes them, and the next listing makes them again.
   - `GET|POST /finance/dues`, `GET|PATCH|DELETE /finance/dues/{id}` — every listing first makes the missing due instances of each active charge. A due that follows a charge cannot be deleted (409).
   - `GET|POST /finance/income`, `PATCH|DELETE /finance/income/{id}` — the recurring sources. `GET|POST /finance/money-in` and `DELETE /finance/money-in/{id}` — dated money in, by `?month=YYYY-MM`.
-  - `GET /finance/upcoming` keeps the shape the chat FinanceWidget and the `get_upcoming_bills` tool read. `GET /finance/summary` totals the monthly income and charges.
+  - `GET /finance/upcoming` keeps the shape the chat FinanceWidget and the `get_upcoming_bills` tool read; `?unpriced=true` adds dues with no amount as `amount: null`. `GET /finance/summary` totals the monthly income and charges.
   - Snapshots are append-only. An account's current figure is its latest `as_of`, and Pryce's `entry` or `edit` wins a tie. A correction rejects the wrong snapshot and adds an `edit` snapshot, so the wrong figure leaves net worth too. The snapshot source kinds are `entry`, `edit`, `screenshot`, `statement_email`, `due_email`, `balance_email` and `plaid`, the last for a figure Claude read from an account linked through Plaid.
   - The `subscriptions` and `budget` tables stay in the database untouched. No route reads or writes them.
   - Real accounts are entered through the API after deploy. They are never committed, because the repo is public.
