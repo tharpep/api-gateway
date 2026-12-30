@@ -87,6 +87,7 @@ class Wire:
             return self._reply(self.unsent_failure or {"waiting": self.takes_over})
         if host == "api.pushover.net":
             if self.push_failure:
+                self.log.append("push failed")
                 return self._reply(self.push_failure)
             fields = _form(request)
             self.log.append("push")

@@ -117,7 +117,7 @@ def test_an_unknown_kind_is_still_asked_about_and_keeps_the_callers_fields(wire)
     deliver(kind="pr_reviewed", url=LINK, url_title="Open it")
 
     (question,) = wire.questions
-    assert question["kind"] in ("pr_reviewed", "asked")
+    assert question["kind"] == "pr_reviewed"
     assert question["url"] == LINK
     (payload,) = wire.pushed
     assert (payload["url"], payload["url_title"]) == (wire.go(), "Open it")

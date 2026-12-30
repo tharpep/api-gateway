@@ -632,7 +632,7 @@ def test_a_new_outage_is_asked_about_before_an_older_alert_is_sent(wire, proxmox
     wire.log.clear()
     cycle((SAZED, False))
 
-    assert wire.log[0] == "ask"
+    assert wire.log[:2] == ["ask", "push failed"]
 
 
 def test_a_clear_sazed_did_not_take_is_tried_at_a_stop(wire, proxmox):
