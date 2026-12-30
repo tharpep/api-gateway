@@ -514,3 +514,100 @@ def test_a_waiting_clear_is_sent_before_its_subject_is_asked_about_again(wire, p
     assert wire.log[0] == "clear"
     assert "ask" in wire.log[1:]
     assert "clear" not in wire.log[wire.log.index("ask") :]
+
+
+def test_a_muted_services_recovery_is_cleared_too(wire):
+    states = {"sazed": {"muted": True}}
+    asyncio.run(alerts.outages([(SAZED, True, "ok")], states))
+
+    assert wire.questions == []
+    assert cleared(wire.clears) == {"service:sazed": BOTH_DOWN_KINDS}
+
+
+def test_while_a_clear_will_not_land_its_subject_is_sent_without_asking(wire, proxmox):
+    wire.clear_failure = httpx.ConnectError("refused")
+    cycle((SAZED, True))
+    wire.questions.clear()
+
+    cycle((SAZED, False))
+
+    assert [q for q in wire.questions if q["kind"] == "service_down"] == []
+    assert any("Down" in p["title"] for p in wire.pushed)
+
+
+def test_an_alert_pushover_rejects_is_taken_back(wire, proxmox):
+    proxmox.pools = pool(OVER_BOTH_LINES)
+    wire.push_failure = httpx.Response(400, text="bad token")
+    cycle()
+
+    assert wire.unsent == [f"/buzzes/{wire.buzz_id}/unsent"]
+
+
+def test_an_unsent_sazed_did_not_take_is_tried_again(wire, proxmox):
+    proxmox.pools = pool(OVER_BOTH_LINES)
+    wire.push_failure = httpx.Response(400, text="bad token")
+    wire.unsent_failure = httpx.ConnectError("refused")
+    cycle()
+    tried = len(wire.unsent)
+
+    wire.unsent_failure = None
+    cycle()
+    cycle()
+
+    assert len(wire.unsent) == tried + 1
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_what_still_waits_at_a_stop_is_taken_back(wire, proxmox, answered):
+    proxmox.pools = pool(OVER_BOTH_LINES)
+    if not answered:
+        wire.answer = httpx.ReadTimeout("timed out")
+    wire.push_failure = httpx.Response(500, text="boom")
+    cycle()
+    assert wire.unsent == []
+
+    asyncio.run(service_health.stop())
+
+    (asked,) = wire.asked_ids
+    assert wire.unsent == [f"/buzzes/{wire.buzz_id if answered else asked}/unsent"]
+
+
+def test_a_deploy_fixed_and_broken_again_between_checks_is_cleared_first(github):
+    github.runs[REPO] = [run(1, "failure")]
+    check_deploys(github)
+    github.log.clear()
+    github.runs[REPO] = [
+        run(3, "failure", minutes=10),
+        run(2, "success", minutes=5),
+        run(1, "failure"),
+    ]
+    check_deploys(github)
+
+    assert github.log[:2] == ["clear", "ask"]
+    assert "clear" not in github.log[1:]
+
+
+def test_a_down_alert_that_goes_out_after_the_recovery_says_so(wire, proxmox):
+    wire.push_failure = httpx.Response(500, text="boom")
+    cycle((SAZED, False), (MEDIA, False))
+    cycle((SAZED, True))
+    wire.push_failure = None
+    wire.says("held")
+    cycle((MEDIA, True))
+
+    (sent,) = wire.pushed
+    assert sent["title"] == "Was down, now back: Sazed, Media"
+
+
+def test_a_hanging_pushover_is_tried_once_for_all_the_disks(wire, monkeypatch):
+    tries = []
+
+    async def hang(*args, **_kwargs):
+        tries.append(args)
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(alerts, "send_notice", hang)
+    check(pool(OVER_BOTH_LINES), container(0.9))
+
+    assert len(wire.questions) == 2
+    assert len(tries) == 1

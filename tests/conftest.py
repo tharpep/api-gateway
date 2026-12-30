@@ -47,6 +47,8 @@ class Wire:
         self.clear_failure: object = None
         self.push_failure: object = None
         self.unsent: list[str] = []
+        self.unsent_failure: object = None
+        self.asked_ids: list[str] = []
         self.questions: list[dict] = []
         self.clears: list[dict] = []
         self.pushed: list[dict] = []
@@ -73,6 +75,7 @@ class Wire:
             body = json.loads(request.content)
             if path == "/buzzes/decide":
                 self.log.append("ask")
+                self.asked_ids.append(body.pop("id"))
                 self.questions.append(body)
                 return self._reply(self.answer)
             self.log.append("clear")
@@ -80,7 +83,7 @@ class Wire:
             return self._reply(self.clear_failure or {"cleared": 1})
         if host == "sazed.test" and path.endswith("/unsent"):
             self.unsent.append(path)
-            return httpx.Response(200, json={"removed": True})
+            return self._reply(self.unsent_failure or {"removed": True})
         if host == "api.pushover.net":
             if self.push_failure:
                 return self._reply(self.push_failure)

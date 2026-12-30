@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+import uuid
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app import mcp_server
+from app import http_client, mcp_server
 from app.config import settings
 from app.notices import Kind, Priority
 from app.routers import notify
@@ -483,15 +484,83 @@ def test_a_buzz_that_could_not_be_sent_is_taken_back(wire, failure):
     assert wire.unsent == [f"/buzzes/{wire.buzz_id}/unsent"]
 
 
-@pytest.mark.parametrize("asking", [{"buzz_id": "given"}, {}], ids=["a buzz_id", "no answer"])
-def test_a_message_sazed_did_not_just_pass_is_not_taken_back(wire, asking):
-    wire.answer = httpx.ConnectError("refused")
+def test_a_message_given_a_buzz_id_is_not_taken_back(wire):
     wire.push_failure = httpx.Response(500, text="boom")
 
     with pytest.raises(HTTPException):
-        deliver(**asking)
+        deliver(buzz_id="given")
 
     assert wire.unsent == []
+
+
+def test_a_failed_send_is_taken_back_even_when_the_answer_never_came(wire):
+    wire.answer = httpx.ReadTimeout("timed out")
+    wire.push_failure = httpx.Response(500, text="boom")
+
+    with pytest.raises(HTTPException):
+        deliver()
+
+    (asked,) = wire.asked_ids
+    assert str(uuid.UUID(asked)) == asked
+    assert wire.unsent == [f"/buzzes/{asked}/unsent"]
+
+
+def test_each_question_has_its_own_id(wire):
+    deliver()
+    deliver()
+
+    assert len(set(wire.asked_ids)) == 2
+
+
+def test_a_send_cut_off_part_way_is_taken_back(wire, monkeypatch):
+    async def cut_off(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(notify, "send_pushover", cut_off)
+    with pytest.raises(asyncio.CancelledError):
+        deliver()
+
+    assert wire.unsent == [f"/buzzes/{wire.buzz_id}/unsent"]
+
+
+def test_a_slow_sazed_is_given_up_on_as_a_whole(wire, monkeypatch):
+    from app import buzzes
+
+    async def trickle(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(buzzes, "_TIMEOUT", 0.05)
+    monkeypatch.setattr(http_client.get_client(), "post", trickle)
+
+    answer = asyncio.run(buzzes.ask("question", [], None, "T", "M", {}, None))
+
+    assert answer.state is None
+
+
+def test_only_refs_that_check_out_are_asked_about(wire):
+    deliver(kind="question", refs={"job": "j1", "card": 7, "nonsense": "x", "service": "a b"})
+
+    assert wire.questions[0]["refs"] == {"job": "j1"}
+
+
+def test_an_address_with_no_host_is_not_swapped(wire):
+    deliver(url="https:///x")
+
+    assert wire.pushed[0]["url"] == "https:///x"
+
+
+@pytest.mark.parametrize("trouble", ["error", "hang"])
+def test_an_image_goes_out_when_it_cannot_be_stored(wire, monkeypatch, trouble):
+    async def store(*_args, **_kwargs):
+        if trouble == "hang":
+            await asyncio.sleep(5)
+        raise OSError("no database")
+
+    monkeypatch.setattr(notify, "IMAGE_STORE_SECONDS", 0.05)
+    monkeypatch.setattr(notify, "_store_item", store)
+    deliver(file=STORED["image"]["file"])
+
+    assert len(wire.questions) == len(wire.pushed) == 1
 
 
 @pytest.mark.parametrize("kind", [None, "asked"])
