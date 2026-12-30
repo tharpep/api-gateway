@@ -10,12 +10,15 @@ unless Sazed passed it, and deletes itself after a day. So does a merge call, so
 never lingers. Nothing is emergency priority: it repeats until acknowledged, and ignores `ttl`.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from urllib.parse import quote
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 DAY = 86_400
 
@@ -148,6 +151,17 @@ def check_refs(refs: dict[str, object]) -> dict[Target, str]:
             raise ValueError(f"ref {key!r} is not a valid id")
         out[target] = value
     return out
+
+
+def checked_refs(refs: dict[str, object]) -> dict[Target, str]:
+    """The refs that pass check_refs; each bad one is logged and dropped."""
+    checked: dict[Target, str] = {}
+    for key, value in refs.items():
+        try:
+            checked |= check_refs({key: value})
+        except ValueError as e:
+            logger.warning("Dropped a ref: %s", e)
+    return checked
 
 
 def _target_url(target: Target, ref: str | None) -> str:

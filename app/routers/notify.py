@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import html
@@ -6,6 +7,7 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import asyncpg
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -37,6 +39,7 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 # clamped to 40.
 URL_MAX = 512
 WARN_LINE = "Leave this one alone too and these go quiet."
+IMAGE_STORE_SECONDS = 3.0
 
 
 class NotificationRequest(BaseModel):
@@ -165,13 +168,7 @@ def apply_rule(
     """(priority, ttl, url, url_title) for a notice of this kind, from its rule. A bad ref only
     loses its link: an outage alert must still arrive if a service id were malformed."""
     rule = notices.RULES[kind]
-    checked: dict[notices.Target, str] = {}
-    for key, value in refs.items():
-        try:
-            checked |= notices.check_refs({key: value})
-        except ValueError as e:
-            logger.warning("Notice %s: dropped a ref (%s)", kind, e)
-    return rule.priority, rule.ttl, notices.link(kind, checked), rule.url_title
+    return rule.priority, rule.ttl, notices.link(kind, notices.checked_refs(refs)), rule.url_title
 
 
 async def ask_notice(
@@ -243,6 +240,65 @@ async def _store_item(
     return item_id
 
 
+async def _page_for(
+    title: str,
+    body: str | None,
+    link: str | None,
+    file: tuple[str, bytes, str] | None,
+    image: tuple[str, bytes, str] | None,
+) -> str | None:
+    """The page for what a message can't carry; an image's alone is skipped if storing it fails."""
+    if not (body or file or image):
+        return None
+    optional = not (body or file)
+    try:
+        async with asyncio.timeout(IMAGE_STORE_SECONDS if optional else None):
+            return item_url(await _store_item(title, body, link, file or image))
+    except Exception as e:
+        if not optional:
+            raise
+        logger.warning("Image not stored, so it has no page: %s: %r", title, e)
+        return None
+
+
+def _has_host(url: str) -> bool:
+    """An http(s) address that names a host, which is all the go link can stand in for."""
+    if not url.lower().startswith(("https://", "http://")):
+        return False
+    try:
+        return bool(urlsplit(url).hostname)
+    except ValueError:
+        return False
+
+
+def _from_console(url: str | None) -> str | None:
+    """A url given with a buzz_id; one from the root is on the console."""
+    if url and url.startswith("/"):
+        return settings.console_url.rstrip("/") + url
+    return url
+
+
+def _as_buzz(
+    answer: buzzes.Answer, message: str, url: str | None, url_title: str | None
+) -> tuple[str, str | None, str | None]:
+    """The go link and the warning line on a message Sazed passed."""
+    if url and _has_host(url):
+        url, url_title = go_url(answer.id), url_title or "Open"
+    if answer.warn:
+        message = f"{_clamp(message, MESSAGE_MAX - len(WARN_LINE) - 1)}\n{WARN_LINE}"
+    return message, url, url_title
+
+
+async def _send_or_take_back(buzz_id: str | None, *message: Any) -> dict:
+    """send_pushover, telling Sazed to forget the buzz it was asked about if that fails."""
+    try:
+        return await send_pushover(*message)
+    except (Exception, asyncio.CancelledError):
+        if buzz_id:
+            await buzzes.unsent(buzz_id)
+        raise
+
+
 async def deliver(
     title: str,
     message: str,
@@ -271,8 +327,7 @@ async def deliver(
     elif kind and not known:
         logger.warning("Notice %r has unknown kind %r; sent without a rule", title, kind)
     if buzz_id:
-        if url and url.startswith("/"):
-            url = settings.console_url.rstrip("/") + url
+        url = _from_console(url)
         url_title = url_title if url else None
     asking = not buzz_id and answer is None
 
@@ -281,20 +336,12 @@ async def deliver(
         attachment, file = file, None
 
     direct = url, url_title
-    link = None
-    stored = file or (attachment if asking and settings.sazed_url else None)
-    if document or stored:
-        try:
-            item_id = await _store_item(title, document, url, stored)
-        except Exception:
-            if document or file:
-                raise
-            logger.warning("Image not stored, so it has no page: %s", title, exc_info=True)
-        else:
-            link = item_url(item_id)
-            url, url_title = link, "Open"
-            if document or file:
-                direct = url, url_title
+    image = attachment if asking and settings.sazed_url else None
+    link = await _page_for(title, document, url, file, image)
+    if link:
+        url, url_title = link, "Open"
+        if document or file:
+            direct = url, url_title
 
     if asking:
         answer = await buzzes.ask(
@@ -309,17 +356,18 @@ async def deliver(
         url, url_title = direct
         link = link if document or file else None
     else:
-        if url and url.lower().startswith(("https://", "http://")):
-            url, url_title = go_url(answer.id), url_title or "Open"
-        if answer.warn:
-            message = f"{_clamp(message, MESSAGE_MAX - len(WARN_LINE) - 1)}\n{WARN_LINE}"
+        message, url, url_title = _as_buzz(answer, message, url, url_title)
 
-    try:
-        data = await send_pushover(title, message, priority, url, url_title, attachment, ttl)
-    except Exception:
-        if asking and answer.state == "buzzed":
-            await buzzes.unsent(answer.id)
-        raise
+    data = await _send_or_take_back(
+        answer.id if asking else None,
+        title,
+        message,
+        priority,
+        url,
+        url_title,
+        attachment,
+        ttl,
+    )
     return {"status": data["status"], "request": data["request"], "link": link, "state": "buzzed"}
 
 

@@ -2,17 +2,21 @@
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from app.config import settings
 from app.http_client import get_client
-from app.notices import REF_ID
+from app.notices import REF_ID, checked_refs
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 3.0
 _STATES = ("buzzed", "waiting", "held")
+_untaken: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,13 @@ async def _post(path: str, body: dict | None = None) -> Any:
     return response.json()
 
 
+def _read(reply: Any) -> Answer:
+    state, buzz_id = reply["state"], reply["id"]
+    if state not in _STATES or not REF_ID.match(buzz_id):
+        raise ValueError(f"unusable answer: state {state!r}, id {buzz_id!r}")
+    return Answer(state, buzz_id, reply.get("warn") is True)
+
+
 async def ask(
     kind: str,
     subjects: list[str],
@@ -52,24 +63,25 @@ async def ask(
     if not settings.sazed_url:
         logger.info("Sent without asking, SAZED_URL is not set: %s", title)
         return NO_ANSWER
+    buzz_id = str(uuid.uuid4())
     question = {
+        "id": buzz_id,
         "kind": kind,
         "subjects": subjects,
         "level": level,
         "title": title,
         "message": message,
-        "refs": refs,
+        "refs": checked_refs(refs),
         "url": url,
     }
     try:
-        reply = await _post("/buzzes/decide", question)
-        state, buzz_id = reply["state"], reply["id"]
-        if state not in _STATES or not REF_ID.match(buzz_id):
-            raise ValueError(f"unusable answer: state {state!r}, id {buzz_id!r}")
+        return _read(await _post("/buzzes/decide", question))
+    except asyncio.CancelledError:
+        await unsent(buzz_id)
+        raise
     except Exception:
         logger.warning("Sazed could not answer, sending anyway: %s", title, exc_info=True)
-        return NO_ANSWER
-    return Answer(state, buzz_id, reply.get("warn") is True)
+        return Answer(id=buzz_id)
 
 
 async def clear(kinds: list[str], subject: str) -> bool:
@@ -78,15 +90,26 @@ async def clear(kinds: list[str], subject: str) -> bool:
         return True
     try:
         await _post("/buzzes/clear", {"kinds": kinds, "subject": subject})
-    except Exception:
-        logger.warning("Sazed did not take the clear of %s", subject, exc_info=True)
+    except Exception as e:
+        logger.warning("Sazed did not take the clear of %s: %r", subject, e)
         return False
     return True
 
 
 async def unsent(buzz_id: str) -> None:
-    """Take back a buzz that could not be sent, so asking again answers afresh."""
+    """Take back a buzz that did not go out, keeping it to try again until Sazed takes it."""
+    if not settings.sazed_url:
+        return
+    _untaken.add(buzz_id)
     try:
         await _post(f"/buzzes/{buzz_id}/unsent")
-    except Exception:
-        logger.warning("Sazed kept a buzz that never went out: %s", buzz_id, exc_info=True)
+    except Exception as e:
+        if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404):
+            logger.warning("Sazed did not take back buzz %s: %r", buzz_id, e)
+            return
+    _untaken.discard(buzz_id)
+
+
+async def retry_unsent() -> None:
+    """Try again every take-back Sazed has not taken, all at once."""
+    await asyncio.gather(*(unsent(buzz_id) for buzz_id in list(_untaken)))
