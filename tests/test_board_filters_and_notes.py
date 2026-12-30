@@ -13,15 +13,62 @@ STEP_BOATS = "7048f9ca-33ac-4055-aa8c-8c1f7b5541a7"
 STEP_WEB = "3c9d1f2a-33ac-4055-aa8c-8c1f7b5541a7"
 
 
-def _card(cid: str, title: str, stage: str, step: str | None) -> dict:
-    return {"id": cid, "title": title, "stage": stage, "workstream_id": step, "next": "n"}
+def _card(cid: str, title: str, stage: str, step: str | None, **fields) -> dict:
+    """A card with the fields Sazed's GET /board sends, which hold no summary, why or note."""
+    kind = cid.partition(":")[0]
+    return {
+        "id": cid,
+        "kind": kind,
+        "source": "backlog" if kind == "item" else "jobs",
+        "title": title,
+        "short": None,
+        "stage": stage,
+        "next": "Ready to start",
+        "updated_at": "2026-12-20T10:00:00Z",
+        "done_at": None,
+        "repo": None,
+        "item_type": "planned" if kind == "item" else None,
+        "effort": None,
+        "impact": None,
+        "rank": None,
+        "about": None,
+        "workstream_id": step,
+        "plan_id": None,
+        "plan_section": None,
+        "plan_version": None,
+        "part": None,
+        "session_link": None,
+        "plan_approval": None,
+        "started": None,
+        "actions": [],
+        "job_id": None,
+        "job_status": None,
+        "ci_state": None,
+        "fix_count": 0,
+        "pr_number": None,
+        "pr_url": None,
+        "pr_draft": False,
+        "pr": None,
+        "moved_at": None,
+        "tier": None,
+        "ready": False,
+        **fields,
+    }
 
 
 CARDS = [
-    _card("item:c1", "Paint the gate", "next", STEP_TRAIL),
-    _card("item:c2", "Hang the Gate", "doing", STEP_TRAIL),
-    _card("item:c3", "Mend the sail", "next", STEP_BOATS),
-    _card("item:c4", "Gate for the jetty", "next", STEP_BOATS),
+    _card("item:c1", "Paint the gate", "next", STEP_TRAIL, repo="trail"),
+    _card("item:c2", "Hang the Gate", "doing", STEP_TRAIL, repo="trail"),
+    _card(
+        "item:c3",
+        "Mend the sail",
+        "next",
+        STEP_BOATS,
+        repo="boats",
+        next="Waiting on the varnish",
+        about="Stitch the torn canvas",
+    ),
+    _card("item:c4", "Gate for the jetty", "next", STEP_BOATS, short="Feet stay dry at landing"),
     _card("job:c5", "Look into gates", "next", None),
 ]
 PROJECTS = [
@@ -38,21 +85,54 @@ PROJECTS = [
         [
             ("trail", STEP_TRAIL, ["owner/trail", "owner/shared"]),
             ("boats", STEP_BOATS, ["owner/boats", "owner/shared"]),
-            ("trail-web", STEP_WEB, ["owner/trail-web"]),
+            ("trail-web", STEP_WEB, ["owner/Trail-Web"]),
         ],
         start=1,
     )
 ]
+
+
+def _row(rid: str, title: str, step: str | None, **fields) -> dict:
+    """A card as Sazed's GET /backlog sends it."""
+    return {
+        "id": rid,
+        "type": "planned",
+        "title": title,
+        "summary": "",
+        "why": "",
+        "note": None,
+        "status": "parked",
+        "workstream_id": step,
+        "repos": [],
+        "short": None,
+        "rank": None,
+        **fields,
+    }
+
+
 PARKED = [
-    {"id": "p1", "title": "Oil the gate", "status": "parked", "workstream_id": STEP_TRAIL},
-    {"id": "p2", "title": "Tar the hull", "status": "parked", "workstream_id": STEP_BOATS},
-    {"id": "p3", "title": "A gate someday", "status": "parked", "workstream_id": None},
+    _row("p1", "Oil the gate", STEP_TRAIL),
+    _row(
+        "p2",
+        "Tar the hull",
+        STEP_BOATS,
+        summary="Stops the leak",
+        why="Rain gets in",
+        note="Waits for a warm day",
+    ),
+    _row("p3", "A gate someday", None),
 ]
+BOARD = {
+    "stages": ["inbox", "next", "doing", "needs_me", "done"],
+    "counts": {"next": 4, "doing": 1},
+    "cards": CARDS,
+    "next_ready": 0,
+}
 
 
 @pytest.fixture
 def board(routes):
-    routes.on("GET", "/board", {"counts": {"next": 4, "doing": 1}, "cards": CARDS})
+    routes.on("GET", "/board", BOARD)
     routes.on("GET", "/board/projects", {"projects": PROJECTS})
     for project in PROJECTS:
         step = project["workstreams"][0]
@@ -81,6 +161,51 @@ def _ids(**kwargs) -> list[str]:
 )
 def test_board_list_narrows_by_project_and_text(board, args, expected):
     assert _ids(**args) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("feet", ["item:c4"]),
+        ("LANDING", ["item:c4"]),
+        ("varnish", []),
+        ("canvas", []),
+        ("boats", []),
+    ],
+)
+def test_on_the_default_view_text_matches_the_title_and_the_short_name(board, text, expected):
+    assert _ids(text=text) == expected
+
+
+@pytest.mark.parametrize("view", ["done", "dismissed", "parked"])
+@pytest.mark.parametrize("text", ["hull", "leak", "RAIN", "warm"])
+def test_in_a_closed_view_text_matches_the_title_summary_why_and_note(board, view, text):
+    assert _ids(view=view, text=text) == ["item:p2"]
+
+
+def test_board_list_is_described_by_what_text_matches():
+    tools = asyncio.run(mcp.list_tools())
+    description = next(t for t in tools if t.name == "board_list").description
+    assert all(word in description for word in ("short", "summary", "why", "note"))
+
+
+def _closed(routes, view: str, rows: int, **kwargs) -> dict:
+    items = [_row(f"r{i}", "Coil the rope", None) for i in range(rows - 1)]
+    routes.on("GET", "/backlog", {"items": [*items, _row("last", "Oil the gate", None)]})
+    return asyncio.run(mcp_server.board_list(view=view, **kwargs))
+
+
+@pytest.mark.parametrize("args", [{}, {"text": "gate"}], ids=["all", "filtered"])
+@pytest.mark.parametrize("view", ["done", "dismissed", "parked"])
+def test_a_closed_view_that_filled_its_500_rows_says_older_ones_were_left(routes, view, args):
+    out = _closed(routes, view, 500, **args)
+    assert "older" in out["truncated"].lower()
+    assert len(out["cards"]) == (1 if args else 500)
+
+
+@pytest.mark.parametrize("args", [{}, {"text": "gate"}], ids=["all", "filtered"])
+def test_a_closed_view_under_500_rows_is_not_marked(routes, args):
+    assert "truncated" not in _closed(routes, "done", 499, **args)
 
 
 def test_a_filtered_card_carries_the_same_fields_as_an_unfiltered_one(board):
@@ -123,11 +248,15 @@ def _projects(**kwargs) -> list[dict]:
     ("repo", "expected"),
     [
         ("owner/trail", ["trail"]),
+        ("trail", ["trail"]),
+        ("someone-else/TRAIL", ["trail"]),
+        ("owner/trail-web", ["trail-web"]),
         ("owner/shared", ["trail", "boats"]),
+        ("owner/trai", []),
         ("owner/none", []),
     ],
 )
-def test_board_projects_narrows_to_the_projects_that_hold_a_repo(board, repo, expected):
+def test_board_projects_matches_a_repo_on_its_bare_name_in_any_case(board, repo, expected):
     assert [p["slug"] for p in _projects(repo=repo)] == expected
 
 

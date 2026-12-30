@@ -270,7 +270,7 @@ ID_TOOLS = {
     ),
     "plan_map_patch": (
         lambda v: {"slug": v, "ops": [PUT_STOP], "reason": "r", "expected_version": 1},
-        r"/board/plans/ok-slug(/map)?",
+        r"/board/plans/ok-slug/map",
     ),
     "plan_diff": (lambda v: {"slug": v, "a": 1, "b": 2}, r"/board/plans/ok-slug/diff"),
     "plan_update": (lambda v: {"slug": v, "title": "t"}, r"/board/plans/ok-slug"),
@@ -406,14 +406,10 @@ def test_plan_map_gets_the_plans_map_at_a_version(sazed, version, query):
     assert out == MAP_REPLY
 
 
-def _posts(client: FakeClient) -> list[tuple]:
-    return [call for call in client.calls if call[0] == "POST"]
-
-
 def test_plan_map_patch_posts_ops_reason_version_and_an_agent_author(sazed):
     client = sazed(200, MAP_REPLY)
     asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "add the triage stop", 3))
-    assert _posts(client) == [
+    assert client.calls == [
         (
             "POST",
             "http://sazed.test/board/plans/p31-design-maps/map",
@@ -430,17 +426,16 @@ def test_plan_map_patch_posts_ops_reason_version_and_an_agent_author(sazed):
 def test_plan_map_patch_signs_as_the_named_agent(sazed):
     client = sazed(200, MAP_REPLY)
     asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent="orchestrator"))
-    assert _posts(client)[0][2]["author"] == "agent:orchestrator"
+    assert client.calls[0][2]["author"] == "agent:orchestrator"
 
 
 def test_plan_map_patch_checks_the_agent_name(sazed):
     client = sazed(200, MAP_REPLY)
     asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent="Orch"))
-    assert _posts(client)[0][2]["author"] == "agent:orch"
-    before = len(client.calls)
+    assert client.calls[0][2]["author"] == "agent:orch"
     with pytest.raises(ToolError):
         asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3, agent=":pryce"))
-    assert len(client.calls) == before
+    assert len(client.calls) == 1
 
 
 def test_a_bad_plan_map_slug_is_refused_before_sazed_is_called(sazed):

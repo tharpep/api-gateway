@@ -1,6 +1,7 @@
 """Every tool that takes a card id takes its first 8 hex characters too."""
 
 import asyncio
+import re
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -128,6 +129,12 @@ def test_a_batch_entry_takes_a_short_id(sazed):
     out = _run(mcp_server.board_update_cards([{"card_id": "1a2b3c4d", "note": "n"}]))
     assert out == {"results": [{"id": "1a2b3c4d", "ok": True}]}
     assert sazed.calls == [("GET", "/work/ids/1a2b3c4d"), ("PATCH", f"/backlog/{CARD}")]
+
+
+def test_the_batch_tool_is_described_as_taking_short_ids():
+    tools = asyncio.run(mcp_server.mcp.list_tools())
+    description = next(t for t in tools if t.name == "board_update_cards").description
+    assert re.search(r"short id|8 (hex|characters)|first 8", description)
 
 
 @pytest.mark.parametrize("given", [CARD, f"item:{CARD}"])
