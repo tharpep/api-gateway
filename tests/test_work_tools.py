@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from datetime import UTC, datetime, timedelta
 
 import pydantic_core
 import pytest
@@ -280,15 +281,39 @@ def test_several_projects_with_a_card_keep_why_it_was_not_taken(sazed):
 
 
 def test_comments_carry_only_what_the_agent_acts_on(sazed):
-    asked = _comment(picked="Brass", answer="Brass or iron?", by="painter")
+    asked = _comment(picked="Brass", answer="Brass or iron?")
     plain = _comment(id=JOB, text="The map misses the latch.", state="kept", by=None)
     sazed.on("POST", "/work/start", STARTED | {"comments": [asked, plain]})
     out = _start(project="trail")
-    wanted = ("id", "on", "text", "picked", "answer", "state", "by")
+    wanted = ("id", "on", "text", "picked", "answer", "state")
     assert [_full(c) for c in out["comments"]] == [
         _full({k: c[k] for k in wanted}) for c in (asked, plain)
     ]
     assert all(set(c) <= set(wanted) for c in out["comments"])
+
+
+@pytest.mark.parametrize(
+    ("by", "state", "minutes", "shown"),
+    [
+        ("painter", "reading", 5, True),
+        ("painter", "reading", 61, False),
+        ("painter", "kept", 5, False),
+        (SESSION, "reading", 5, False),
+        (None, "kept", 5, False),
+    ],
+    ids=["being read", "left for an hour", "sent back", "own", "unread"],
+)
+def test_a_comment_names_the_other_session_that_is_on_it(sazed, by, state, minutes, shown):
+    read_at = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
+    comment = _comment(by=by, state=state, updated_at=read_at)
+    sazed.on("POST", "/work/start", STARTED | {"comments": [comment]})
+    [found] = _start(project="trail")["comments"]
+    assert found.get("by") == (by if shown else None)
+
+
+def test_a_finish_without_a_project_note_gives_no_date_to_replace_one_by(sazed):
+    assert "latest_update_at" not in _finish()["project"]
+    assert "latest_update_at" in _finish(project_note="Painted.")["project"]
 
 
 def _long(chars: int, word: str = "lorem") -> str:
