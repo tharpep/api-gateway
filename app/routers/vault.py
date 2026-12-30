@@ -4,12 +4,13 @@ import base64
 import binascii
 import json
 import logging
+import re
 from datetime import date
 from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool
 
 from app.config import settings
 from app.http_client import get_client
@@ -27,11 +28,20 @@ ATTACHMENT_PATH = (
 CARD_WIDTHS = (180, 1080)
 
 
+def _written_as_a_day(value: Any) -> Any:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("must be a date like 2027-01-02")
+    return value
+
+
+Day = Annotated[date, BeforeValidator(_written_as_a_day)]
+
+
 class CaptureBody(BaseModel):
     content: str = Field(min_length=1, max_length=100000)
     source: str = Field(default="console", pattern=r"^[a-z][a-z0-9-]{0,49}$")
     capture_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
-    back_on: date | None = None
+    back_on: Day | None = None
 
 
 class AttachBody(BaseModel):
@@ -69,7 +79,7 @@ class MarkBody(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     pinned: StrictBool | None = None
     list: StrictBool | None = None
-    back_on: date | Literal[""] | None = None
+    back_on: Day | Literal[""] | None = None
 
 
 NotePath = Annotated[str, Field(min_length=1, max_length=300)]

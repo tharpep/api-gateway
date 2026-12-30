@@ -641,6 +641,8 @@ def test_mark_posts_mark_verb_with_capture_key(http, marks):
         {"path": "inbox/a.md", "back_on": "soon"},
         {"path": "inbox/a.md", "back_on": "2027-02-30"},
         {"path": "inbox/a.md", "back_on": True},
+        {"path": "inbox/a.md", "back_on": 0},
+        {"path": "inbox/a.md", "back_on": "2027-01-02T00:00:00"},
     ],
 )
 def test_mark_refuses_invalid_body(http, body):
