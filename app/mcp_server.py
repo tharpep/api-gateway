@@ -1593,7 +1593,8 @@ async def board_projects(
     Progress, the current step, "next" and "blocked" are computed from the cards; only closing a
     workstream or pausing a project is stored. Use the workstream ids here to file cards.
     lines says where each project stands, as Pryce's Projects page does: what landed, what is
-    half done and the one thing next, worked out from the cards.
+    half done and the one thing next, worked out from the cards. A next of merge, answer or by
+    hand waits for Pryce.
     detail summary (default) gives each project's slug, title, state, rank, headline, latest
     update and lines, and each step's id, title, position, status and card counts; it omits
     summaries, repos, plan pointers, progress bars, step dependencies and timestamps. full

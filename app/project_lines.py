@@ -15,6 +15,7 @@ _DO = {
     "close": "close",
     "close_step": "close the step",
     "split": "split into cards",
+    "unpark": "bring back or drop",
     "wait": "nothing",
     "finish": "mark as finished",
 }
@@ -51,7 +52,7 @@ def _half(line: dict[str, Any] | None) -> str:
     elif line["state"] == "yours":
         state = "also waiting for Pryce"
     else:
-        state = f"stopped since {_day(line['since'])}"
+        state = f"stopped since {_day(line['since'])}" if line.get("since") else "stopped"
     return f"{line['text']}{_more(line['count'])}, {state}"
 
 
@@ -60,6 +61,8 @@ def _next(line: dict[str, Any]) -> str:
     since = line.get("since")
     if act in ("wait", "finish"):
         return f"{_DO[act]}: {line['text']}"
+    if act == "split" and not line.get("workstream_id"):
+        return f"add its first steps: {line['text']}"
     out = f"{_DO.get(act, act)}: {line['text']}"
     if since:
         out += f", {'waiting' if act in ('merge', 'answer') else 'stopped'} since {_day(since)}"

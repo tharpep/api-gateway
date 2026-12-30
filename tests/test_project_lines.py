@@ -56,6 +56,7 @@ def test_landed_says_when(change, expected):
     ("change", "expected"),
     [
         ({"state": "stopped", "moving": 0}, "Oars fit, and 2 more, stopped since 27 Dec"),
+        ({"state": "stopped", "count": 1, "since": None}, "Oars fit, stopped"),
         ({"state": "yours", "count": 1}, "Oars fit, also waiting for Pryce"),
     ],
 )
@@ -68,7 +69,18 @@ def test_half_done_says_how_it_stands(change, expected):
     [
         ({"act": "resume"}, "pick up: Sails up, stopped since 22 Dec (item:3)"),
         ({"act": "plan", "since": None}, "read the plan for: Sails up (item:3)"),
-        ({"act": "split", "since": None, "card_id": None}, "split into cards: Sails up"),
+        (
+            {"act": "split", "since": None, "card_id": None, "workstream_id": "s1"},
+            "split into cards: Sails up",
+        ),
+        (
+            {"act": "split", "since": None, "card_id": None, "text": "No steps yet"},
+            "add its first steps: No steps yet",
+        ),
+        (
+            {"act": "unpark", "since": None, "card_id": None, "text": "3 parked cards"},
+            "bring back or drop: 3 parked cards",
+        ),
         (
             {"act": "wait", "since": None, "card_id": None, "text": "It is moving"},
             "nothing: It is moving",
