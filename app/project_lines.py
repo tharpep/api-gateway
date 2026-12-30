@@ -4,21 +4,24 @@ from datetime import date
 from typing import Any
 
 _DO = {
-    "merge": "merge",
-    "answer": "answer",
+    "merge": "waits for Pryce to merge",
+    "answer": "waits for Pryce to answer",
     "fix": "fix",
     "resume": "pick up",
-    "hand": "by hand, only Pryce can",
     "start": "start",
-    "plan": "read the plan for",
-    "ask": "ask for a plan for",
-    "close": "close",
-    "close_step": "close the step",
+    "plan": "a plan waits for Pryce's yes",
+    "ask": "needs a plan",
+    "close": "check it shipped, then close",
+    "close_step": "every card is done, close the step",
     "split": "split into cards",
-    "unpark": "bring back or drop",
-    "wait": "nothing",
-    "finish": "mark as finished",
 }
+_PRYCES_WAIT = ("merge", "answer")
+_HAND_STEPS_ON_THE_PAGE = "Things only you can do"
+_HAND_STEPS = "hand steps only Pryce can do"
+
+
+def _text(line: dict[str, Any]) -> str:
+    return _HAND_STEPS if line["text"] == _HAND_STEPS_ON_THE_PAGE else line["text"]
 
 
 def _day(iso: str, month: bool = True) -> str:
@@ -40,8 +43,8 @@ def _landed(line: dict[str, Any] | None) -> str:
     if not line:
         return "nothing yet"
     if not line.get("to"):
-        return f"{line['text']}, a step with no date"
-    return f"{line['text']}{_more(line['count'])}, {_span(line['from'], line['to'])}"
+        return f"{_text(line)}, a step with no date"
+    return f"{_text(line)}{_more(line['count'])}, {_span(line['from'], line['to'])}"
 
 
 def _half(line: dict[str, Any] | None) -> str:
@@ -53,28 +56,40 @@ def _half(line: dict[str, Any] | None) -> str:
         state = "also waiting for Pryce"
     else:
         state = f"stopped since {_day(line['since'])}" if line.get("since") else "stopped"
-    return f"{line['text']}{_more(line['count'])}, {state}"
+    return f"{_text(line)}{_more(line['count'])}, {state}"
 
 
 def _next(line: dict[str, Any]) -> str:
-    act = line["act"]
-    since = line.get("since")
-    if act in ("wait", "finish"):
-        return f"{_DO[act]}: {line['text']}"
-    if act == "split" and not line.get("workstream_id"):
-        return f"add its first steps: {line['text']}"
-    out = f"{_DO.get(act, act)}: {line['text']}"
-    if since:
-        out += f", {'waiting' if act in ('merge', 'answer') else 'stopped'} since {_day(since)}"
-    return f"{out} ({line['card_id']})" if line.get("card_id") else out
+    act, text = line["act"], _text(line)
+    if act == "wait":
+        return "nothing, it is moving"
+    if act == "finish":
+        return "nothing left; finishing the project is Pryce's call"
+    if act == "unpark":
+        out = f"{text}; bringing them back or dropping them is Pryce's call"
+    elif act == "hand":
+        out = text
+    elif act == "split" and not line.get("workstream_id"):
+        out = "add its first steps"
+    else:
+        out = f"{_DO.get(act, act)}: {text}"
+    if since := line.get("since"):
+        out += f", {'' if act in _PRYCES_WAIT else 'stopped '}since {_day(since)}"
+    if line.get("card_id"):
+        return f"{out} ({line['card_id']})"
+    return f"{out} (step {line['workstream_id']})" if line.get("workstream_id") else out
 
 
-def as_text(lines: dict[str, Any] | None) -> dict[str, str] | None:
-    """None when Sazed sent no lines."""
+def as_text(project: dict[str, Any]) -> dict[str, str] | None:
+    """None when Sazed sent no lines; a finished or dropped project has nothing next."""
+    lines = project.get("lines")
     if not lines:
         return None
-    return {
-        "landed": _landed(lines.get("landed")),
-        "half": _half(lines.get("half")),
-        "next": _next(lines["next"]),
-    }
+    out = {"landed": _landed(lines.get("landed")), "half": _half(lines.get("half"))}
+    state = project.get("state", "active")
+    if state in ("active", "paused") and lines.get("next"):
+        out["next"] = _next(lines["next"])
+        if lines.get("group") == "rest":
+            resting = "paused" if state == "paused" else "parked"
+            out["next"] = f"{resting}; first when it resumes: {out['next']}"
+    return out
