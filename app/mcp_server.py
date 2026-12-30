@@ -59,7 +59,8 @@ mcp = FastMCP(
         "board_project. Read a plan with plan_read before changing its scope and pass its "
         "version to plan_save; a plan_save that replaces more than half a plan needs a reason "
         'starting with "rewrite:". Read a plan\'s map with plan_map and change it by id with '
-        "plan_map_patch. File real work as a card under a step with board_file_card; "
+        "plan_map_patch. board_project_map says what a project is made of. "
+        "File real work as a card under a step with board_file_card; "
         "keep loose ideas out of steps. Close a card only once its work has shipped, park ideas "
         "for later, and dismiss duplicates with the original named. Write a project's "
         "latest_update as two factual sentences at most. Pausing, finishing or dropping a "
@@ -1654,6 +1655,51 @@ async def board_project(
     return _project_brief(data, cards=True)
 
 
+def _map_brief(data: dict) -> dict[str, Any]:
+    out = {k: data.get(k) for k in ("slug", "title", "version", "map", "road", "problems")}
+    out["cards_without_a_part"] = [
+        {k: card.get(k) for k in ("id", "title", "status")}
+        for card in data.get("cards", [])
+        if not card.get("part")
+    ]
+    return out
+
+
+@mcp.tool(annotations=_READ)
+async def board_project_map(slug: str) -> dict[str, Any]:
+    """A project's map: the parts it is made of and their links, which the console draws as
+    boxes under the road of steps. Also gives that road, the cards with no part yet, and
+    problems to fix. map is null when nobody has written one. Read it before
+    board_project_map_save."""
+    return _map_brief(await _sazed("GET", f"/board/projects/{ids.slug(slug)}/map"))
+
+
+@mcp.tool(annotations=_WRITE_IDEMPOTENT)
+async def board_project_map_save(
+    slug: str,
+    parts: list[dict[str, Any]],
+    links: list[str],
+    expected_version: int,
+    road: str | None = None,
+) -> dict[str, Any]:
+    """Save a project's whole map, with the version you read (0 for the first). The console picks
+    every position, size and colour, so write only what the project is made of, in words Pryce
+    would use: about 5 to 20 parts, most important first.
+    A part is {"id": "memory", "name": "Memory", "what": "What stays, what comes back"}. Add
+    "in": "<id>" to put it inside another part. Add "at": "left" for what comes in, "right" for
+    what it reaches out to, or "below" for what holds it up; the rest sits in the middle.
+    Optional, shown when Pryce opens the part: "now", up to 4 short lines on what works today;
+    "picture", {"src", "caption"} with a vault attachment path; "quote", {"text", "from"}.
+    A link is "you > memory". road is the slug of the plan whose map gives the steps; left out,
+    it is the project's own plan or its workstreams.
+    Then give each open card its part with board_update_cards."""
+    project_map: dict[str, Any] = {"parts": parts, "links": links}
+    if road:
+        project_map["road"] = road
+    body = {"map": project_map, "expected_version": expected_version}
+    return _map_brief(await _sazed("PUT", f"/board/projects/{ids.slug(slug)}/map", body))
+
+
 @mcp.tool(annotations=_WRITE)
 async def board_file_card(
     title: str,
@@ -1667,6 +1713,7 @@ async def board_file_card(
     effort: Literal["S", "M", "L"] | None = None,
     impact: Literal["low", "medium", "high"] | None = None,
     rank: int | None = None,
+    part: str | None = None,
     allow_similar: bool = False,
     similar_reason: str | None = None,
 ) -> dict[str, Any]:
@@ -1675,6 +1722,7 @@ async def board_file_card(
     without a workstream. When the work comes from a plan, pass the plan's slug and the
     section id it implements (from plan_read), so the card shows under that section.
     rank puts the new card at that priority (1 = top, others shift); left out, it is unranked.
+    When the project has a map (board_project_map), pass part, the id of the part it changes.
     Fails if a similar card already exists: move that one instead with board_move_card. Only
     when the card is genuinely distinct, pass allow_similar true with similar_reason saying why.
     Name the work's branch suggested_branch: Sazed then links the PR to this card by itself."""
@@ -1696,6 +1744,8 @@ async def board_file_card(
         body["impact"] = impact
     if rank is not None:
         body["rank"] = rank
+    if part:
+        body["part"] = part
     if allow_similar:
         body |= {"allow_similar": True, "similar_reason": similar_reason}
     result = await _sazed("POST", "/backlog", body)
@@ -1730,6 +1780,7 @@ async def board_update_card(
     impact: Literal["low", "medium", "high"] | None = None,
     plan: str | None = None,
     plan_section: str | None = None,
+    part: str | None = None,
     session: str | None = None,
     branch: str | None = None,
     pr: str | None = None,
@@ -1741,6 +1792,7 @@ async def board_update_card(
     (1 = top, others shift). note records why; title, summary and why rewrite the card's text.
     effort (S, M or L) and impact (low, medium or high) re-estimate it.
     plan links the card to a plan by slug, and plan_section to a section id from plan_read.
+    part puts the card on a part of its project's map (ids from board_project_map); "" clears it.
     To mark a card started from a terminal session, set session (a free-text label), branch
     and pr (a GitHub PR URL or owner/repo#number): the card moves to doing, and merging that
     PR closes it. unlink_session removes the link; it can't be combined with the three."""
@@ -1760,6 +1812,8 @@ async def board_update_card(
         "plan_section": plan_section,
     }
     sent = {k: v for k, v in body.items() if v is not None}
+    if part is not None:
+        sent["part"] = part or None
     if link or unlink_session:
         sent["link"] = link or None
     result = await _sazed("PATCH", f"/backlog/{ids.item_id(card_id)}", sent)
@@ -1773,7 +1827,7 @@ _MAX_BATCH = 50
 async def board_update_cards(updates: list[dict[str, Any]]) -> dict[str, Any]:
     """Change several backlog cards in one call. Each entry in updates is an object with card_id
     and any of the fields board_update_card takes (status, rank, note, title, summary, why,
-    effort, impact, plan, plan_section, session, branch, pr, unlink_session). At most 50
+    effort, impact, plan, plan_section, part, session, branch, pr, unlink_session). At most 50
     entries. They are applied in order, so a rank change in one entry shifts the cards the next
     one sees. This is not atomic: one entry failing does not stop the others, and entries
     already applied stay applied. Returns one result per entry in the same order: id, ok, and
@@ -1985,7 +2039,9 @@ async def plan_map_patch(
     {map}, put_lane {lane, after}, put_stop {stop, after}, put_edge {edge}, remove {id}. A put
     merges into the item with that id or adds it. remove takes a stop id, an edge as
     "from->to", or an empty lane. A patch that removes or replaces more than half the stops
-    needs a reason starting with "rewrite:". agent is your name (lowercase a-z 0-9 . _ -)."""
+    needs a reason starting with "rewrite:". agent is your name (lowercase a-z 0-9 . _ -).
+    On a stop, needs says in a few words what it needs from Pryce and shows it as waiting on him,
+    and part names the part of the project's map it changes when its cards don't say."""
     return await _sazed(
         "POST",
         f"/board/plans/{ids.slug(slug)}/map",

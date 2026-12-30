@@ -21,8 +21,8 @@ GROUPS = {
     READ: """homelab_overview homelab_storage homelab_services homelab_container show_card
         calendar_today journal_summary kb_search tasks_list job_status bakeoff_status
         learning_summary list_jobs board_list board_card board_command dispatch_status
-        board_projects board_project plan_list plan_read plan_map plan_diff profile_list
-        profile_read mcp_server_list
+        board_projects board_project board_project_map plan_list plan_read plan_map plan_diff
+        profile_list profile_read mcp_server_list
         vault_search vault_read vault_list vault_backlinks vault_unresolved vault_orphans
         vault_tags finance_overview atlas_search""",
     READ_OPEN: "find_sources read_page",
@@ -32,7 +32,7 @@ GROUPS = {
         vault_file_note finance_add_balance finance_correct_balance finance_add_account""",
     WRITE_IDEMPOTENT: """homelab_start_container board_move_card board_update_card
         board_update_cards board_approve_plan board_start_card vault_set_property
-        finance_update_account""",
+        finance_update_account board_project_map_save""",
     WRITE_OPEN: "send_to_phone research second_opinion kb_ingest_url",
     DESTRUCTIVE: "homelab_restart_container vault_edit",
     DESTRUCTIVE_IDEMPOTENT: """cancel_job vault_delete board_update_project
@@ -263,6 +263,11 @@ ID_TOOLS = {
         r"/board/plans/ok-slug/versions",
     ),
     "plan_map": (lambda v: {"slug": v, "version": 2}, r"/board/plans/ok-slug/map"),
+    "board_project_map": (lambda v: {"slug": v}, r"/board/projects/ok-slug/map"),
+    "board_project_map_save": (
+        lambda v: {"slug": v, "parts": [], "links": [], "expected_version": 0},
+        r"/board/projects/ok-slug/map",
+    ),
     "plan_map_patch": (
         lambda v: {"slug": v, "ops": [PUT_STOP], "reason": "r", "expected_version": 1},
         r"/board/plans/ok-slug/map",
@@ -286,6 +291,8 @@ GOOD = {
     "plan_save": "ok-slug",
     "plan_map": "ok-slug",
     "plan_map_patch": "ok-slug",
+    "board_project_map": "ok-slug",
+    "board_project_map_save": "ok-slug",
     "plan_diff": "ok-slug",
     "plan_update": "ok-slug",
     "profile_read": "ok-name",
@@ -468,6 +475,62 @@ def test_a_map_patch_422_list_reads_as_a_field_clause(sazed):
     sazed(422, {"detail": [{"loc": ["body", "expected_version"], "msg": "Field required"}]})
     with pytest.raises(ToolError, match="^expected_version: Field required$"):
         asyncio.run(mcp_server.plan_map_patch("p31-design-maps", MAP_OPS, "r", 3))
+
+
+PARTS = [{"id": "you", "name": "You", "what": "Who walks", "at": "left"}]
+PROJECT_MAP = {
+    "slug": "trail-map",
+    "title": "Trail map",
+    "summary": "Walks",
+    "version": 3,
+    "map": {"parts": PARTS, "links": []},
+    "road": {"plan": None, "steps": []},
+    "past": [],
+    "cards": [
+        {"id": "item:1", "title": "Open the gate", "status": "next", "part": "you"},
+        {"id": "item:2", "title": "Paint the sign", "status": "next", "part": None},
+    ],
+    "problems": [],
+}
+PROJECT_MAP_BRIEF = {
+    "slug": "trail-map",
+    "title": "Trail map",
+    "version": 3,
+    "map": PROJECT_MAP["map"],
+    "road": PROJECT_MAP["road"],
+    "problems": [],
+    "cards_without_a_part": [{"id": "item:2", "title": "Paint the sign", "status": "next"}],
+}
+
+
+def test_a_project_map_lists_only_the_cards_with_no_part(sazed):
+    client = sazed(200, PROJECT_MAP)
+    assert asyncio.run(mcp_server.board_project_map("trail-map")) == PROJECT_MAP_BRIEF
+    assert client.calls == [("GET", "http://sazed.test/board/projects/trail-map/map", None)]
+
+
+@pytest.mark.parametrize("road", [None, "trail-map-next"])
+def test_saving_a_project_map_puts_the_whole_list_at_the_version_read(sazed, road):
+    client = sazed(200, PROJECT_MAP)
+    out = asyncio.run(mcp_server.board_project_map_save("trail-map", PARTS, [], 2, road))
+    sent = {"parts": PARTS, "links": []} | ({"road": road} if road else {})
+    url = "http://sazed.test/board/projects/trail-map/map"
+    assert client.calls == [("PUT", url, {"map": sent, "expected_version": 2})]
+    assert out == PROJECT_MAP_BRIEF
+
+
+@pytest.mark.parametrize(("part", "sent"), [("you", "you"), ("", None)], ids=["set", "clear"])
+def test_updating_a_card_sets_or_clears_its_part(sazed, part, sent):
+    client = sazed(200, {"id": UUID, "title": "Open the gate", "status": "new", "part": sent})
+    out = asyncio.run(mcp_server.board_update_card(CARD_ID, part=part))
+    assert client.calls[0][2] == {"part": sent}
+    assert out["part"] == sent
+
+
+def test_filing_a_card_names_its_part(sazed):
+    client = sazed(201, {"id": UUID, "title": "Open the gate", "status": "new"})
+    asyncio.run(mcp_server.board_file_card("Open the gate", UUID, part="you"))
+    assert client.calls[0][2]["part"] == "you"
 
 
 def test_server_instructions_fit_the_cap():
