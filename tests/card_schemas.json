@@ -1525,14 +1525,6 @@
                               "items": {
                                 "type": "string"
                               }
-                            },
-                            "merges": {
-                              "description": "The card opens the console's merge view",
-                              "type": "boolean"
-                            },
-                            "not_live": {
-                              "description": "Merged, and its deploy failed",
-                              "type": "boolean"
                             }
                           },
                           "required": [
@@ -2536,14 +2528,6 @@
                         "items": {
                           "type": "string"
                         }
-                      },
-                      "merges": {
-                        "description": "The card opens the console's merge view",
-                        "type": "boolean"
-                      },
-                      "not_live": {
-                        "description": "Merged, and its deploy failed",
-                        "type": "boolean"
                       }
                     },
                     "required": [
