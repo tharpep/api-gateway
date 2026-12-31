@@ -380,6 +380,15 @@ def test_a_long_lived_branch_is_never_deleted(gh, api, name):
     assert gh.calls("DELETE") == []
 
 
+@pytest.mark.parametrize("fork", [None, {"full_name": "someone/widget"}], ids=["gone", "fork"])
+def test_a_merge_from_a_fork_deletes_no_branch_here(gh, api, fork):
+    """A branch of the same name in this repository belongs to somebody else."""
+    gh.pr["head"]["repo"] = fork
+
+    assert api("PUT", "/pulls/7/merge", json={"sha": B}).status_code == 200
+    assert gh.calls("DELETE") == []
+
+
 LIMITS = {
     "retry-after": (403, {"retry-after": "60"}, "Slow down"),
     "none remaining": (403, {"x-ratelimit-remaining": "0"}, "Forbidden"),
