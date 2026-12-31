@@ -79,6 +79,15 @@ nodes:
   - {id: netguard, label: AdGuard, sub: "DNS, CT 111", kind: homelab, col: 2, row: 6,
      services: [netguard], public: false,
      about: "Blocks ads and trackers by DNS for tailnet devices (parked)"}
+  - {id: vault, label: Notes, sub: "Vault, CT 109", kind: homelab, col: 1, row: 4.9,
+     services: [vault], public: false,
+     about: "Stores the notes that the console and every agent read and write"}
+  - {id: browser, label: Browser, sub: "Firefox, CT 114", kind: homelab, col: 3, row: 1.4,
+     services: [browse-research], public: false,
+     about: "Logged-out Firefox the worker opens web pages in"}
+  - {id: orchestrator, label: Orchestrator, sub: "CT 113", kind: homelab, col: 1, row: 7,
+     services: [orchestrator], public: false,
+     about: "Kept for orchestrator sessions"}
 
   # Outside services
   - {id: anthropic, label: Anthropic, sub: Claude models, kind: external, col: 4, row: 0,
@@ -103,6 +112,8 @@ edges:
   - {from: console, to: sazed, signals: [{kind: chat\.user}, {kind: approval}]}
   - {from: console, to: gateway, quiet: true}
   - {from: sazed, to: worker, signals: [{kind: job}]}
+  - {from: worker, to: browser, quiet: true}
+  - {from: gateway, to: vault, quiet: true}
   - {from: sazed, to: gateway, signals: [{kind: tool}]}
   - {from: sazed, to: anthropic, route: over, signals: [{kind: llm}]}
   - {from: sazed, to: postgres,

@@ -152,9 +152,25 @@ services:
     name: Obsidian vault
     group: sazed
     container: 109
-    lifecycle: planned
-    description: LiveSync + CouchDB + vault service (plan 05)
-    depends_on: []
+    lifecycle: active
+    description: Stores the notes; the console and every agent read and write them through it
+    health: {type: container}
+
+  - id: browse-research
+    name: Research browser
+    group: sazed
+    container: 114
+    lifecycle: active
+    description: Logged-out Firefox the worker opens web pages in
+    health: {type: container}  # accepts SSH from the worker only
+
+  - id: orchestrator
+    name: Orchestrator host
+    group: sazed
+    container: 113
+    lifecycle: active
+    description: Kept for orchestrator sessions
+    health: {type: container}
 
   # --- Apps -----------------------------------------------------------------------------
   - id: jellyfin
