@@ -4,6 +4,7 @@ import asyncio
 import base64
 import logging
 from typing import Annotated
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
@@ -391,7 +392,7 @@ async def merge_pr(owner: str, repo: str, number: int, req: MergeRequest | None 
     if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]:
         try:
             await get_client().delete(
-                f"{GITHUB_API}/repos/{owner}/{repo}/git/refs/heads/{pr['head']['ref']}",
+                f"{GITHUB_API}/repos/{owner}/{repo}/git/refs/heads/{quote(pr['head']['ref'])}",
                 headers=_headers(),
                 timeout=30.0,
             )

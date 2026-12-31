@@ -143,7 +143,7 @@ class GitHub:
             if body.get("sha") != self.pr["head"]["sha"]:
                 return httpx.Response(409, json={"message": MOVED})
             return httpx.Response(200, json={"merged": True, "sha": MERGE})
-        if method == "DELETE" and sub == "/git/refs/heads/feature/x":
+        if method == "DELETE" and sub == f"/git/refs/heads/{self.pr['head']['ref']}":
             if isinstance(self.delete, Exception):
                 raise self.delete
             return self.delete
@@ -266,6 +266,16 @@ def test_a_merge_squashes_that_head_and_deletes_the_branch(gh, api, kwargs):
     assert merge_bodies(gh) == [{"merge_method": "squash", "sha": B}]
     assert [path for path, _ in gh.calls("DELETE")] == [
         f"/repos/{gh.repo}/git/refs/heads/feature/x"
+    ]
+
+
+def test_a_branch_named_with_a_hash_deletes_that_branch_only(gh, api):
+    """Unescaped, `feature/x#1` would be cut at the hash and delete `feature/x`."""
+    gh.pr["head"]["ref"] = "feature/x#1"
+
+    assert api("PUT", "/pulls/7/merge", json={"sha": B}).status_code == 200
+    assert [path for path, _ in gh.calls("DELETE")] == [
+        f"/repos/{gh.repo}/git/refs/heads/feature/x#1"
     ]
 
 
