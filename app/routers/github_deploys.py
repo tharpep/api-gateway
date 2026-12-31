@@ -8,25 +8,22 @@ from datetime import datetime
 from statistics import median
 
 import httpx
-from fastapi import HTTPException
 
 DEPLOY_EVENTS = ("push", "workflow_run", "workflow_dispatch")
 AUTOMATIC_EVENTS = ("push", "workflow_run")
 NOT_A_DEPLOY = ("skipped", "neutral")
-MAX_STATUS_READS = 5
+MAX_STATUS_READS = 10
 TIMED_RUNS = 5
 LONGEST_RUN = 6 * 3600
-HEX = set("0123456789abcdef")
 
 Outcome = tuple[str, str | None, str | None]
 
 
 class Needs(Exception):
-    """One more read decides: a deployment's statuses, a compare of two commits, or the commit."""
+    """The answer turns on a deployment whose statuses are not read yet."""
 
-    def __init__(self, deployment: int | None = None, compare: tuple[str, str] | None = None):
+    def __init__(self, deployment: int):
         self.deployment = deployment
-        self.compare = compare
 
 
 @dataclass
@@ -36,7 +33,6 @@ class _Deploy:
     created: datetime
     run: dict | None = None
     deployment: int | None = None
-    names_branch: bool = True
 
 
 def _time(value: str) -> datetime:
@@ -46,11 +42,6 @@ def _time(value: str) -> datetime:
 def _seconds(run: dict) -> float:
     started = run.get("run_started_at") or run["created_at"]
     return (_time(run["updated_at"]) - _time(started)).total_seconds()
-
-
-def _on_branch(deployment: dict, branch: str) -> bool:
-    ref = deployment.get("ref") or ""
-    return ref == branch or not ref or (len(ref) == 40 and set(ref) <= HEX)
 
 
 def _run_outcome(run: dict) -> Outcome:
@@ -75,29 +66,19 @@ def _deployment_outcome(history: list[dict]) -> Outcome:
 def _decide(
     deploys: list[_Deploy],
     sha: str,
-    since: datetime,
-    dated: dict[str, datetime],
+    newer: set[str],
     outcome: Callable[[_Deploy], Outcome | None],
-    contains: Callable[[_Deploy], bool],
 ) -> Outcome | None:
-    own = next((d for d in deploys if d.sha == sha), None)
-    result = outcome(own) if own else None
-    if result and result[0] != "failed":
-        return result
-    running = failed = None
-    for deploy in deploys:
-        if deploy.sha == sha or dated[deploy.sha] <= since or not contains(deploy):
+    own = [d for d in deploys if d.sha == sha][:1]
+    found: dict[str, Outcome] = {}
+    for deploy in own + [d for d in deploys if d.sha in newer]:
+        result = outcome(deploy)
+        if not result:
             continue
-        newer = outcome(deploy)
-        if not newer:
-            continue
-        if newer[0] == "live":
-            return newer
-        if newer[0] == "running":
-            running = running or newer
-        else:
-            failed = failed or newer
-    return running or result or failed
+        if result[0] == "live":
+            return result
+        found.setdefault(result[0], result)
+    return found.get("running") or found.get("failed")
 
 
 def _combine(outcomes: list[Outcome | None]) -> Outcome:
@@ -112,13 +93,11 @@ def _combine(outcomes: list[Outcome | None]) -> Outcome:
 def read_deploys(
     runs: list[dict],
     deployments: list[dict],
+    commits: list[str],
     statuses: dict[int, list[dict] | None],
-    branch: str,
     sha: str | None = None,
-    committed: str | None = None,
-    holds: dict[str, bool] | None = None,
 ) -> dict:
-    """The deploy answer from GitHub's JSON; raises Needs for a read it lacks."""
+    """The deploy answer from GitHub's JSON, `commits` newest first; raises Needs for a status."""
     deploy_runs = sorted(
         (
             r
@@ -128,15 +107,10 @@ def read_deploys(
         key=lambda r: _time(r["created_at"]),
         reverse=True,
     )
-    production = [
-        d
-        for d in deployments
-        if (d.get("environment") or "").lower() == "production" and _on_branch(d, branch)
-    ]
+    production = [d for d in deployments if (d.get("environment") or "").lower() == "production"]
 
-    ran = {r["head_sha"] for r in deploy_runs}
     by_itself = any(r["event"] in AUTOMATIC_EVENTS for r in deploy_runs) or any(
-        (d.get("creator") or {}).get("login") != "github-actions[bot]" or d["sha"] not in ran
+        (d.get("creator") or {}).get("login") != "github-actions[bot]" and d["sha"] in commits
         for d in production
     )
     took = [
@@ -151,24 +125,10 @@ def read_deploys(
         for r in deploy_runs
         if r.get("conclusion") not in NOT_A_DEPLOY
     ] + [
-        _Deploy(
-            "deployment",
-            d["sha"],
-            _time(d["created_at"]),
-            deployment=d["id"],
-            names_branch=d.get("ref") == branch,
-        )
+        _Deploy("deployment", d["sha"], _time(d["created_at"]), deployment=d["id"])
         for d in production
     ]
     deploys.sort(key=lambda d: d.created, reverse=True)
-
-    dated = {
-        d["sha"]: _time(d["created_at"])
-        for d in sorted(production, key=lambda d: _time(d["created_at"]), reverse=True)
-    }
-    for run in runs:
-        stamp = (run.get("head_commit") or {}).get("timestamp") or run["created_at"]
-        dated[run["head_sha"]] = _time(stamp)
 
     def outcome(deploy: _Deploy) -> Outcome | None:
         if deploy.run:
@@ -178,39 +138,13 @@ def read_deploys(
         history = statuses[deploy.deployment]
         return None if history is None else _deployment_outcome(history)
 
-    def contains(deploy: _Deploy) -> bool:
-        if deploy.names_branch:
-            return True
-        if deploy.sha not in (holds or {}):
-            raise Needs(compare=(sha, deploy.sha))
-        return holds[deploy.sha]
-
-    state, at, url = "none", None, None
-    if deploys:
-        sha = sha or deploys[0].sha
-        if sha in dated:
-            since = dated[sha]
-        elif committed:
-            since = _time(committed)
-        else:
-            raise Needs()
-        own = {d.source for d in deploys if d.sha == sha}
-        sources = dict.fromkeys(d.source for d in deploys if not own or d.source in own)
-        grouped = ([d for d in deploys if d.source == s] for s in sources)
-        state, at, url = _combine(
-            [_decide(group, sha, since, dated, outcome, contains) for group in grouped]
-        )
+    sha = sha or next((d.sha for d in deploys if d.run or d.sha in commits), None)
+    newer = set(commits[: commits.index(sha)]) if sha in commits else set()
+    own = {d.source for d in deploys if d.sha == sha}
+    sources = dict.fromkeys(d.source for d in deploys if not own or d.source in own)
+    grouped = ([d for d in deploys if d.source == s] for s in sources)
+    state, at, url = _combine([_decide(group, sha, newer, outcome) for group in grouped])
     return {"by_itself": by_itself, "minutes": minutes, "state": state, "at": at, "url": url}
-
-
-async def _descends(gh: Callable[..., Awaitable[httpx.Response]], path: str) -> bool:
-    try:
-        status = (await gh("GET", path, params={"per_page": 1})).json()["status"]
-    except HTTPException as error:
-        if error.status_code != 404:
-            raise
-        return False
-    return status in ("ahead", "identical")
 
 
 async def fetch_deploys(
@@ -220,31 +154,24 @@ async def fetch_deploys(
     branch: str | None,
     sha: str | None,
 ) -> dict:
-    """Read the runs and deployments, then only what the answer turns on."""
+    """Read the runs, deployments and commits, then only the statuses the answer turns on."""
     base = f"/repos/{owner}/{repo}"
     if not branch:
         branch = (await gh("GET", base)).json()["default_branch"]
-    runs_resp, deployments_resp = await asyncio.gather(
+    runs_resp, deployments_resp, commits_resp = await asyncio.gather(
         gh("GET", f"{base}/actions/runs", params={"branch": branch, "per_page": 100}),
         gh("GET", f"{base}/deployments", params={"environment": "Production", "per_page": 30}),
+        gh("GET", f"{base}/commits", params={"sha": branch, "per_page": 100}),
     )
     runs = runs_resp.json().get("workflow_runs", [])
     deployments = deployments_resp.json()
+    commits = [c["sha"] for c in commits_resp.json()]
     statuses: dict[int, list[dict] | None] = {}
-    committed = None
-    holds: dict[str, bool] = {}
     while True:
         try:
-            return read_deploys(runs, deployments, statuses, branch, sha, committed, holds)
+            return read_deploys(runs, deployments, commits, statuses, sha)
         except Needs as need:
-            if need.compare:
-                older, newer = need.compare
-                path = f"{base}/compare/{older}...{newer}"
-                holds[newer] = len(holds) < MAX_STATUS_READS and await _descends(gh, path)
-            elif need.deployment is None:
-                commit = (await gh("GET", f"{base}/commits/{sha}")).json()
-                committed = commit["commit"]["committer"]["date"]
-            elif len(statuses) < MAX_STATUS_READS:
+            if len(statuses) < MAX_STATUS_READS:
                 path = f"{base}/deployments/{need.deployment}/statuses"
                 statuses[need.deployment] = (await gh("GET", path)).json()
             else:

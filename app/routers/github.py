@@ -19,6 +19,7 @@ router = APIRouter()
 
 GITHUB_API = "https://api.github.com"
 SHA_PATTERN = r"^[0-9a-fA-F]{40}$"
+KEPT_BRANCHES = ("main", "master", "dev", "develop", "staging", "release", "production")
 _REVERT = (
     "mutation($input: RevertPullRequestInput!) { revertPullRequest(input: $input) "
     "{ revertPullRequest { number url title headRefOid } } }"
@@ -367,39 +368,54 @@ async def add_pr_comment(owner: str, repo: str, number: int, req: CommentRequest
 
 
 def _raise_refusal(resp: httpx.Response) -> None:
-    """A write GitHub turned down is a 409 with its reason; any other failure is a 502."""
+    """A write GitHub turned down is a 409 with its reason, a rate limit 503, the rest 502."""
+    if resp.status_code in (403, 429) and (
+        "retry-after" in resp.headers
+        or resp.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in resp.text.lower()
+    ):
+        raise HTTPException(503, f"GitHub rate limit: {resp.text}")
     if resp.status_code in (403, 405, 409, 422):
         raise HTTPException(409, resp.json().get("message", resp.text))
     if not resp.is_success:
         raise HTTPException(502, f"GitHub API error {resp.status_code}: {resp.text}")
 
 
+async def _delete_branch(owner: str, repo: str, pr: dict, merged: str) -> None:
+    """Delete a pull request's own branch, never a long-lived one, while it stands at `merged`."""
+    head, base = pr["head"], pr["base"]["repo"]
+    if not head["repo"] or head["repo"]["full_name"] != base["full_name"]:
+        return
+    if head["ref"] in KEPT_BRANCHES or head["ref"] == base.get("default_branch"):
+        return
+    git, branch = f"/repos/{owner}/{repo}/git", quote(head["ref"])
+    ref = (await _gh("GET", f"{git}/ref/heads/{branch}")).json()
+    if ref["object"]["sha"] == merged.lower():
+        await get_client().delete(
+            f"{GITHUB_API}{git}/refs/heads/{branch}", headers=_headers(), timeout=30.0
+        )
+
+
 class MergeRequest(BaseModel):
-    sha: str = Field(pattern=SHA_PATTERN)
+    sha: str = Field(None, pattern=SHA_PATTERN)
 
 
 @router.put("/repos/{owner}/{repo}/pulls/{number}/merge")
 async def merge_pr(owner: str, repo: str, number: int, req: MergeRequest | None = None):
     """Squash-merge as Pryce, at `sha` when given, and delete the branch; a refusal is a 409."""
     pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
+    sha = (req and req.sha) or pr["head"]["sha"]
     resp = await get_client().put(
         f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{number}/merge",
         headers=_headers(),
-        json={"merge_method": "squash", "sha": req.sha if req else pr["head"]["sha"]},
+        json={"merge_method": "squash", "sha": sha},
         timeout=30.0,
     )
     _raise_refusal(resp)
-    if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]:
-        try:
-            await get_client().delete(
-                f"{GITHUB_API}/repos/{owner}/{repo}/git/refs/heads/{quote(pr['head']['ref'])}",
-                headers=_headers(),
-                timeout=30.0,
-            )
-        except Exception:
-            logger.warning(
-                "merged %s/%s#%s, branch not deleted", owner, repo, number, exc_info=True
-            )
+    try:
+        await _delete_branch(owner, repo, pr, sha)
+    except Exception:
+        logger.warning("merged %s/%s#%s, branch not deleted", owner, repo, number, exc_info=True)
     return {"merged": True, "sha": resp.json().get("sha"), "url": pr["html_url"]}
 
 
@@ -424,8 +440,10 @@ async def revert_pr(owner: str, repo: str, number: int, req: RevertRequest):
     )
     _raise_refusal(resp)
     data = resp.json()
-    if data.get("errors"):
-        raise HTTPException(409, "; ".join(e.get("message", "") for e in data["errors"]))
+    if errors := data.get("errors"):
+        limited = any(e.get("type") == "RATE_LIMITED" for e in errors)
+        reason = "; ".join(e.get("message", "") for e in errors)
+        raise HTTPException(503 if limited else 409, reason)
     made = ((data.get("data") or {}).get("revertPullRequest") or {}).get("revertPullRequest")
     if not made:
         raise HTTPException(502, "GitHub answered without a revert pull request")
