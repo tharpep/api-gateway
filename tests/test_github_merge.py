@@ -39,6 +39,7 @@ class GitHub:
         self.history = {"main": [C, B, A]}
         self.tip: object = None
         self.merge: httpx.Response | None = None
+        self.pulls: list[dict] = []
         self.runs: list[dict] = []
         self.deployments: list[dict] = []
         self.statuses: dict[int, list[dict]] = {}
@@ -171,6 +172,17 @@ class GitHub:
     def read(self, sub: str, query: dict):
         if sub == "":
             return self.repo_info
+        if sub == "/pulls":
+            head = query.get("head", "")
+            state = query.get("state", "open")
+            return [
+                p
+                for p in self.pulls
+                if state in ("all", p["state"])
+                and (":" not in head or head == f"acme:{p['head']['ref']}")
+            ]
+        if sub == "/pulls/9":
+            return next((p for p in self.pulls if p["number"] == 9), None)
         if sub == "/pulls/7":
             return self.pr
         if sub == "/pulls/8":
@@ -268,9 +280,22 @@ def test_a_head_that_moved_past_the_given_sha_is_not_merged(gh, api):
     assert gh.calls("DELETE") == []
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{}, {"json": {}}, {"json": {"sha": B}}], ids=["no body", "empty body", "head sha"]
-)
+@pytest.mark.parametrize("content", ["{}", "null", '{"sha": null}'])
+def test_a_body_without_a_sha_merges_nothing(gh, api, content):
+    """Only a request with no body at all may merge whatever the head is now."""
+    resp = api(
+        "PUT",
+        "/pulls/7/merge",
+        content=content,
+        headers={"content-type": "application/json"},
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert merge_bodies(gh) == []
+    assert gh.calls("DELETE") == []
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"json": {"sha": B}}], ids=["no body", "head sha"])
 def test_a_merge_squashes_that_head_and_deletes_the_branch(gh, api, kwargs):
     """Without a body the route merges the current head as before; with the head's sha, too."""
     resp = api("PUT", "/pulls/7/merge", **kwargs)
@@ -443,6 +468,51 @@ def test_revert_opens_a_pull_request_ready_for_review(gh, api):
     for value in ("PR_node7", "revert: a thing", "Reverts #7"):
         assert value in wire
     assert not re.search(r'draft\\?"?\s*:\s*true', wire, re.IGNORECASE)
+
+
+def earlier_revert(gh, state: str) -> None:
+    for number, ref, its_state in [(10, "feature/y", "open"), (9, "revert-7-feature/x", state)]:
+        gh.pulls.append(
+            {
+                **gh.pr,
+                "number": number,
+                "state": its_state,
+                "title": f"revert: number {number}",
+                "head": {"ref": ref, "sha": C, "repo": gh.repo_info},
+                "html_url": f"https://github.com/{gh.repo}/pull/{number}",
+                "merged": False,
+                "merged_at": None,
+            }
+        )
+
+
+def test_an_open_revert_is_answered_instead_of_a_second_one(gh, api):
+    """Asked again after a lost answer, the route hands back the open one and writes nothing."""
+    merged(gh)
+    earlier_revert(gh, "open")
+
+    resp = api("POST", "/pulls/7/revert", json={"title": "revert: a thing", "body": "Reverts #7"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "number": 9,
+        "url": f"https://github.com/{gh.repo}/pull/9",
+        "title": "revert: number 9",
+        "head_sha": C,
+    }
+    assert gh.calls("POST") == []
+
+
+def test_a_closed_revert_does_not_count(gh, api):
+    """A revert that was closed unmerged leaves the change to be taken back anew."""
+    merged(gh)
+    earlier_revert(gh, "closed")
+
+    resp = api("POST", "/pulls/7/revert", json={"title": None, "body": None})
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["number"] == 8
+    assert [path for path, _ in gh.calls("POST")] == ["/graphql"]
 
 
 @pytest.mark.parametrize("state", ["open", "closed"])
