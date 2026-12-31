@@ -2,17 +2,30 @@
 
 import asyncio
 import base64
+import logging
+import weakref
+from typing import Annotated
+from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.http_client import get_client
+from app.routers.github_deploys import fetch_deploys
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 GITHUB_API = "https://api.github.com"
+SHA_PATTERN = r"^[0-9a-fA-F]{40}$"
+KEPT_BRANCHES = ("main", "master", "dev", "develop", "staging", "release", "production")
+_REVERT = (
+    "mutation($input: RevertPullRequestInput!) { revertPullRequest(input: $input) "
+    "{ revertPullRequest { number url title headRefOid } } }"
+)
+_reverting: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _headers() -> dict[str, str]:
@@ -181,7 +194,7 @@ async def create_issue(owner: str, repo: str, req: CreateIssueRequest):
 class UpdateIssueRequest(BaseModel):
     title: str | None = None
     body: str | None = None
-    state: str | None = None        # "open" or "closed"
+    state: str | None = None
     labels: list[str] | None = None
 
 
@@ -229,8 +242,13 @@ async def ci_status(owner: str, repo: str, sha: str):
     if not runs:
         return {"state": "none", "runs": []}
     summary = [
-        {"name": r["name"], "status": r["status"], "conclusion": r["conclusion"],
-         "url": r["html_url"], "id": r["id"]}
+        {
+            "name": r["name"],
+            "status": r["status"],
+            "conclusion": r["conclusion"],
+            "url": r["html_url"],
+            "id": r["id"],
+        }
         for r in runs
     ]
     if any(r["status"] != "completed" for r in runs):
@@ -252,15 +270,30 @@ async def ci_status(owner: str, repo: str, sha: str):
                 timeout=30.0,
                 follow_redirects=True,
             )
-            logs.append({
-                "workflow": run["name"],
-                "job": job["name"],
-                "failed_steps": failed_steps,
-                "log_tail": (
-                    log.text[-6000:] if log.is_success else f"(log unavailable: {log.status_code})"
-                ),
-            })
+            logs.append(
+                {
+                    "workflow": run["name"],
+                    "job": job["name"],
+                    "failed_steps": failed_steps,
+                    "log_tail": (
+                        log.text[-6000:]
+                        if log.is_success
+                        else f"(log unavailable: {log.status_code})"
+                    ),
+                }
+            )
     return {"state": "failure", "runs": summary, "failures": logs}
+
+
+@router.get("/repos/{owner}/{repo}/deploys")
+async def get_deploys(
+    owner: str,
+    repo: str,
+    branch: str | None = None,
+    sha: Annotated[str | None, Query(pattern=SHA_PATTERN)] = None,
+):
+    """Whether a branch deploys by itself, and whether a commit (else the newest deploy) is live."""
+    return await fetch_deploys(_gh, owner, repo, branch, sha.lower() if sha else None)
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +335,7 @@ async def get_pr(owner: str, repo: str, number: int):
     p = resp.json()
     return {
         "number": p["number"],
+        "node_id": p.get("node_id"),
         "title": p["title"],
         "state": p["state"],
         "body": p["body"],
@@ -335,34 +369,121 @@ async def add_pr_comment(owner: str, repo: str, number: int, req: CommentRequest
     return {"id": c["id"], "url": c["html_url"]}
 
 
-@router.put("/repos/{owner}/{repo}/pulls/{number}/merge")
-async def merge_pr(owner: str, repo: str, number: int):
-    """Squash-merge a pull request as Pryce and delete its branch. GitHub's refusal (a failing
-    check, a required review, a conflict) comes back as a 409 with GitHub's reason."""
-    pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
-    resp = await get_client().put(
-        f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{number}/merge",
-        headers=_headers(),
-        json={"merge_method": "squash", "sha": pr["head"]["sha"]},
-        timeout=30.0,
-    )
+def _raise_refusal(resp: httpx.Response) -> None:
+    """A write GitHub turned down is a 409 with its reason, a rate limit 503, the rest 502."""
+    if resp.status_code in (403, 429) and (
+        "retry-after" in resp.headers
+        or resp.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in resp.text.lower()
+    ):
+        raise HTTPException(503, f"GitHub rate limit: {resp.text}")
     if resp.status_code in (403, 405, 409, 422):
         raise HTTPException(409, resp.json().get("message", resp.text))
     if not resp.is_success:
         raise HTTPException(502, f"GitHub API error {resp.status_code}: {resp.text}")
-    if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]:
+
+
+async def _delete_branch(owner: str, repo: str, pr: dict, merged: str) -> None:
+    """Delete a pull request's own branch, never a long-lived one, while it stands at `merged`."""
+    head, base = pr["head"], pr["base"]["repo"]
+    if not head["repo"] or head["repo"]["full_name"] != base["full_name"]:
+        return
+    if head["ref"] in KEPT_BRANCHES or head["ref"] == base.get("default_branch"):
+        return
+    git, branch = f"/repos/{owner}/{repo}/git", quote(head["ref"])
+    ref = (await _gh("GET", f"{git}/ref/heads/{branch}")).json()
+    if ref["object"]["sha"] == merged.lower():
         await get_client().delete(
-            f"{GITHUB_API}/repos/{owner}/{repo}/git/refs/heads/{pr['head']['ref']}",
-            headers=_headers(),
-            timeout=30.0,
+            f"{GITHUB_API}{git}/refs/heads/{branch}", headers=_headers(), timeout=30.0
         )
+
+
+class MergeRequest(BaseModel):
+    sha: str = Field(pattern=SHA_PATTERN)
+
+
+@router.put("/repos/{owner}/{repo}/pulls/{number}/merge")
+async def merge_pr(
+    owner: str, repo: str, number: int, request: Request, req: MergeRequest | None = None
+):
+    """Squash-merge as Pryce, at `sha` when given, and delete the branch; a refusal is a 409."""
+    if req is None and await request.body():
+        raise HTTPException(422, "A merge body needs a sha")
+    pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
+    sha = req.sha if req else pr["head"]["sha"]
+    resp = await get_client().put(
+        f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{number}/merge",
+        headers=_headers(),
+        json={"merge_method": "squash", "sha": sha},
+        timeout=30.0,
+    )
+    _raise_refusal(resp)
+    try:
+        await _delete_branch(owner, repo, pr, sha)
+    except Exception:
+        logger.warning("merged %s/%s#%s, branch not deleted", owner, repo, number, exc_info=True)
     return {"merged": True, "sha": resp.json().get("sha"), "url": pr["html_url"]}
+
+
+class RevertRequest(BaseModel):
+    title: str | None = None
+    body: str | None = None
+
+
+@router.post("/repos/{owner}/{repo}/pulls/{number}/revert", status_code=201)
+async def revert_pr(owner: str, repo: str, number: int, req: RevertRequest, response: Response):
+    """Open the pull request that undoes a merged one, or answer 200 with the one already open."""
+    lock = _reverting.setdefault(f"{owner}/{repo}#{number}".lower(), asyncio.Lock())
+    async with lock:
+        return await _revert(owner, repo, number, req, response)
+
+
+async def _revert(
+    owner: str, repo: str, number: int, req: RevertRequest, response: Response
+) -> dict:
+    pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
+    if not pr.get("merged"):
+        raise HTTPException(409, "Pull request is not merged")
+    branch = f"revert-{number}-{pr['head']['ref']}"
+    params = {"state": "open", "head": f"{owner}:{branch}"}
+    listed = (await _gh("GET", f"/repos/{owner}/{repo}/pulls", params=params)).json()
+    if already := next((p for p in listed if p["head"]["ref"] == branch), None):
+        response.status_code = 200
+        return {
+            "number": already["number"],
+            "url": already["html_url"],
+            "title": already["title"],
+            "head_sha": already["head"]["sha"],
+        }
+    wanted = {"pullRequestId": pr["node_id"], "draft": False}
+    wanted |= req.model_dump(exclude_none=True)
+    resp = await get_client().post(
+        f"{GITHUB_API}/graphql",
+        headers=_headers(),
+        json={"query": _REVERT, "variables": {"input": wanted}},
+        timeout=30.0,
+    )
+    _raise_refusal(resp)
+    data = resp.json()
+    if errors := data.get("errors"):
+        limited = any(e.get("type") == "RATE_LIMITED" for e in errors)
+        reason = "; ".join(e.get("message", "") for e in errors)
+        raise HTTPException(503 if limited else 409, reason)
+    made = ((data.get("data") or {}).get("revertPullRequest") or {}).get("revertPullRequest")
+    if not made:
+        raise HTTPException(502, "GitHub answered without a revert pull request")
+    return {
+        "number": made["number"],
+        "url": made["url"],
+        "title": made["title"],
+        "head_sha": made["headRefOid"],
+    }
 
 
 class CreatePRRequest(BaseModel):
     title: str
-    head: str           # source branch
-    base: str           # target branch
+    head: str
+    base: str
     body: str | None = None
     draft: bool = False
 
@@ -433,7 +554,9 @@ async def get_github_file(
     owner: str,
     repo: str,
     path: str,
-    ref: str | None = Query(default=None, description="Branch, tag, or commit SHA. Defaults to default branch."),
+    ref: str | None = Query(
+        default=None, description="Branch, tag, or commit SHA. Defaults to default branch."
+    ),
 ):
     """Read a file or list a directory from a GitHub repository."""
     params = {}
@@ -484,13 +607,23 @@ async def list_commits(
     sha: str | None = Query(default=None, description="Branch, tag, or SHA to start from."),
     author: str | None = Query(default=None, description="Filter by GitHub username or email."),
     path: str | None = Query(default=None, description="Only commits touching this file path."),
-    since: str | None = Query(default=None, description="ISO 8601 timestamp — only commits after this."),
-    until: str | None = Query(default=None, description="ISO 8601 timestamp — only commits before this."),
+    since: str | None = Query(
+        default=None, description="ISO 8601 timestamp — only commits after this."
+    ),
+    until: str | None = Query(
+        default=None, description="ISO 8601 timestamp — only commits before this."
+    ),
     per_page: int = Query(default=20, ge=1, le=100),
 ):
     """List commits on a repository."""
     params: dict = {"per_page": per_page}
-    for k, v in {"sha": sha, "author": author, "path": path, "since": since, "until": until}.items():
+    for k, v in {
+        "sha": sha,
+        "author": author,
+        "path": path,
+        "since": since,
+        "until": until,
+    }.items():
         if v:
             params[k] = v
     resp = await _gh("GET", f"/repos/{owner}/{repo}/commits", params=params)

@@ -6,6 +6,7 @@ from app.routers import github
 
 MERGED_PR = {
     "number": 83,
+    "node_id": "PR_node83",
     "title": "feat: board cards",
     "state": "closed",
     "body": None,
