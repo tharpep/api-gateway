@@ -7,7 +7,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -397,14 +397,18 @@ async def _delete_branch(owner: str, repo: str, pr: dict, merged: str) -> None:
 
 
 class MergeRequest(BaseModel):
-    sha: str = Field(None, pattern=SHA_PATTERN)
+    sha: str = Field(pattern=SHA_PATTERN)
 
 
 @router.put("/repos/{owner}/{repo}/pulls/{number}/merge")
-async def merge_pr(owner: str, repo: str, number: int, req: MergeRequest | None = None):
+async def merge_pr(
+    owner: str, repo: str, number: int, request: Request, req: MergeRequest | None = None
+):
     """Squash-merge as Pryce, at `sha` when given, and delete the branch; a refusal is a 409."""
+    if req is None and await request.body():
+        raise HTTPException(422, "A merge body needs a sha")
     pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
-    sha = (req and req.sha) or pr["head"]["sha"]
+    sha = req.sha if req else pr["head"]["sha"]
     resp = await get_client().put(
         f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{number}/merge",
         headers=_headers(),
@@ -425,11 +429,22 @@ class RevertRequest(BaseModel):
 
 
 @router.post("/repos/{owner}/{repo}/pulls/{number}/revert", status_code=201)
-async def revert_pr(owner: str, repo: str, number: int, req: RevertRequest):
-    """Open the pull request that undoes a merged one, ready for review."""
+async def revert_pr(owner: str, repo: str, number: int, req: RevertRequest, response: Response):
+    """Open the pull request that undoes a merged one, or answer 200 with the one already open."""
     pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
     if not pr.get("merged"):
         raise HTTPException(409, "Pull request is not merged")
+    branch = f"revert-{number}-{pr['head']['ref']}"
+    params = {"state": "open", "head": f"{owner}:{branch}"}
+    listed = (await _gh("GET", f"/repos/{owner}/{repo}/pulls", params=params)).json()
+    if already := next((p for p in listed if p["head"]["ref"] == branch), None):
+        response.status_code = 200
+        return {
+            "number": already["number"],
+            "url": already["html_url"],
+            "title": already["title"],
+            "head_sha": already["head"]["sha"],
+        }
     wanted = {"pullRequestId": pr["node_id"], "draft": False}
     wanted |= req.model_dump(exclude_none=True)
     resp = await get_client().post(
