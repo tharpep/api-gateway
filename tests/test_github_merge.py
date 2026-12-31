@@ -1,5 +1,6 @@
 """Merge, revert and deploys through the HTTP routes, with GitHub faked at the shared client."""
 
+import asyncio
 import itertools
 import json
 import re
@@ -510,6 +511,34 @@ def test_an_open_revert_is_answered_instead_of_a_second_one(gh, api):
         "head_sha": C,
     }
     assert gh.calls("POST") == []
+
+
+def test_a_second_revert_waits_for_the_first_and_gets_its_pull_request(gh, monkeypatch):
+    """A caller that gave up and asked again while the first was on its way opens nothing new."""
+    merged(gh)
+
+    async def slowly(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.01)
+        answer = gh.handler(request)
+        if request.url.path == "/graphql":
+            earlier_revert(gh, "open")
+        return answer
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(slowly))
+    monkeypatch.setattr(http_client, "_client", client)
+    app = FastAPI()
+    app.include_router(github.router, prefix="/github")
+    path = f"/github/repos/{gh.repo}/pulls/7/revert"
+
+    async def twice() -> list[httpx.Response]:
+        own = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://t")
+        async with own:
+            return await asyncio.gather(*(own.post(path, json={}) for _ in range(2)))
+
+    both = asyncio.run(twice())
+
+    assert sorted(r.status_code for r in both) == [200, 201]
+    assert len(gh.calls("POST")) == 1
 
 
 def test_a_closed_revert_does_not_count(gh, api):

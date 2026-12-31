@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import logging
+import weakref
 from typing import Annotated
 from urllib.parse import quote
 
@@ -24,6 +25,7 @@ _REVERT = (
     "mutation($input: RevertPullRequestInput!) { revertPullRequest(input: $input) "
     "{ revertPullRequest { number url title headRefOid } } }"
 )
+_reverting: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _headers() -> dict[str, str]:
@@ -431,6 +433,14 @@ class RevertRequest(BaseModel):
 @router.post("/repos/{owner}/{repo}/pulls/{number}/revert", status_code=201)
 async def revert_pr(owner: str, repo: str, number: int, req: RevertRequest, response: Response):
     """Open the pull request that undoes a merged one, or answer 200 with the one already open."""
+    lock = _reverting.setdefault(f"{owner}/{repo}#{number}".lower(), asyncio.Lock())
+    async with lock:
+        return await _revert(owner, repo, number, req, response)
+
+
+async def _revert(
+    owner: str, repo: str, number: int, req: RevertRequest, response: Response
+) -> dict:
     pr = (await _gh("GET", f"/repos/{owner}/{repo}/pulls/{number}")).json()
     if not pr.get("merged"):
         raise HTTPException(409, "Pull request is not merged")
