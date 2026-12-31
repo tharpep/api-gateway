@@ -15,6 +15,8 @@ from app.config import settings
 from app.routers import github
 
 A, B, C, MERGE = "a" * 40, "b" * 40, "c" * 40, "d" * 40
+SIDE = "e" * 40
+NEWER = [f"{n:040x}" for n in range(1, 21)]
 COMMITS = {A: 0, B: 10, C: 20}
 MOVED = "Head branch was modified. Review and try the merge again."
 _numbers = itertools.count(1)
@@ -33,7 +35,10 @@ class GitHub:
 
     def __init__(self):
         self.repo = f"acme/site{next(_numbers)}"
-        self.default_branch = "main"
+        self.dates = dict(COMMITS)
+        self.history = {"main": [C, B, A]}
+        self.tip: object = None
+        self.merge: httpx.Response | None = None
         self.runs: list[dict] = []
         self.deployments: list[dict] = []
         self.statuses: dict[int, list[dict]] = {}
@@ -42,7 +47,7 @@ class GitHub:
         self.delete: object = httpx.Response(204)
         self.graphql: httpx.Response | None = None
         self.ids = itertools.count(100)
-        repo = {"full_name": self.repo}
+        self.repo_info = repo = {"full_name": self.repo, "default_branch": "main"}
         self.pr = {
             "number": 7,
             "node_id": "PR_node7",
@@ -75,7 +80,7 @@ class GitHub:
         event="push",
         branch="main",
     ) -> dict:
-        start = COMMITS[sha] + 1 if start is None else start
+        start = COMMITS.get(sha, 30) + 1 if start is None else start
         number = next(self.ids)
         done = outcome not in ("queued", "in_progress", "waiting", "pending", "requested")
         run = {
@@ -96,9 +101,15 @@ class GitHub:
         return {"at": run["updated_at"], "url": run["html_url"]}
 
     def deployment(
-        self, sha, *states, start=None, environment="Production", link="log_url"
+        self,
+        sha,
+        *states,
+        start=None,
+        environment="Production",
+        link="log_url",
+        creator="vercel[bot]",
     ) -> dict:
-        start = COMMITS[sha] + 1 if start is None else start
+        start = COMMITS.get(sha, 30) + 1 if start is None else start
         number = next(self.ids)
         url = f"https://logs.example.test/{number}"
         self.deployments.append(
@@ -107,6 +118,7 @@ class GitHub:
                 "sha": sha,
                 "ref": sha,
                 "environment": environment,
+                "creator": {"login": creator},
                 "created_at": when(start),
                 "updated_at": when(start + len(states)),
             }
@@ -120,15 +132,8 @@ class GitHub:
         return {"at": done[-1] if done else None, "url": url}
 
     def commit(self, sha: str) -> dict:
-        author = {"date": when(COMMITS[sha])}
-        older = [s for s, m in COMMITS.items() if m < COMMITS[sha]]
-        return {
-            "sha": sha,
-            "commit": {"author": author, "committer": author, "message": "work"},
-            "author": author,
-            "committer": author,
-            "parents": [{"sha": s} for s in older[-1:]],
-        }
+        author = {"date": when(self.dates.get(sha, 0))}
+        return {"sha": sha, "commit": {"author": author, "committer": author, "message": "work"}}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -139,7 +144,16 @@ class GitHub:
             return self.graphql or self.reverted(body)
         root = f"/repos/{self.repo}"
         sub = path[len(root) :] if path.startswith(root) else None
+        if method == "GET" and sub == f"/git/ref/heads/{self.pr['head']['ref']}":
+            if isinstance(self.tip, Exception):
+                raise self.tip
+            if isinstance(self.tip, httpx.Response):
+                return self.tip
+            tip = self.tip or self.pr["head"]["sha"]
+            return httpx.Response(200, json={"object": {"sha": tip}})
         if method == "PUT" and sub == "/pulls/7/merge":
+            if self.merge:
+                return self.merge
             if body.get("sha") != self.pr["head"]["sha"]:
                 return httpx.Response(409, json={"message": MOVED})
             return httpx.Response(200, json={"merged": True, "sha": MERGE})
@@ -156,7 +170,7 @@ class GitHub:
 
     def read(self, sub: str, query: dict):
         if sub == "":
-            return {"full_name": self.repo, "default_branch": self.default_branch}
+            return self.repo_info
         if sub == "/pulls/7":
             return self.pr
         if sub == "/pulls/8":
@@ -179,13 +193,11 @@ class GitHub:
         if match := re.fullmatch(r"/deployments/(\d+)/statuses", sub):
             return self.statuses[int(match[1])]
         if sub == "/commits":
-            return [self.commit(s) for s in reversed(list(COMMITS))]
-        if match := re.fullmatch(r"(?:/git)?/commits/([0-9a-f]{40})", sub):
-            return self.commit(match[1])
-        if match := re.fullmatch(r"/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})", sub):
-            gap = COMMITS[match[2]] - COMMITS[match[1]]
-            status = "ahead" if gap > 0 else "behind" if gap < 0 else "identical"
-            return {"status": status, "ahead_by": max(gap, 0), "behind_by": max(-gap, 0)}
+            listed = self.history.get(query.get("sha", self.repo_info["default_branch"]))
+            if listed is None:
+                return None
+            size, number = int(query.get("per_page", 30)), int(query.get("page", 1))
+            return [self.commit(s) for s in listed[(number - 1) * size : number * size]]
         return None
 
     @staticmethod
@@ -256,7 +268,9 @@ def test_a_head_that_moved_past_the_given_sha_is_not_merged(gh, api):
     assert gh.calls("DELETE") == []
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"json": {"sha": B}}], ids=["no body", "head sha"])
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"json": {}}, {"json": {"sha": B}}], ids=["no body", "empty body", "head sha"]
+)
 def test_a_merge_squashes_that_head_and_deletes_the_branch(gh, api, kwargs):
     """Without a body the route merges the current head as before; with the head's sha, too."""
     resp = api("PUT", "/pulls/7/merge", **kwargs)
@@ -307,6 +321,73 @@ def test_a_branch_that_cannot_be_deleted_leaves_the_merge_a_success(gh, api, fai
     assert resp.status_code == 200, resp.text
     assert resp.json()["merged"] is True
     assert resp.json()["sha"] == MERGE
+
+
+@pytest.mark.parametrize(
+    "tip",
+    [C, httpx.Response(404, json={"message": "Not Found"}), httpx.ConnectError("unreachable")],
+    ids=["moved", "gone", "unreachable"],
+)
+def test_a_branch_not_seen_at_the_merged_commit_is_kept(gh, api, tip):
+    """A push that landed after the merged head is never deleted with the branch."""
+    gh.tip = tip
+
+    resp = api("PUT", "/pulls/7/merge", json={"sha": B})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["merged"] is True
+    assert gh.calls("DELETE") == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["main", "master", "dev", "develop", "staging", "release", "production", "trunk"],
+)
+def test_a_long_lived_branch_is_never_deleted(gh, api, name):
+    """Neither the default branch (here trunk) nor a release branch goes with a merge."""
+    gh.repo_info["default_branch"] = "trunk"
+    gh.pr["head"]["ref"] = name
+    gh.pr["base"]["ref"] = "next"
+
+    resp = api("PUT", "/pulls/7/merge", json={"sha": B})
+
+    assert resp.status_code == 200, resp.text
+    assert gh.calls("DELETE") == []
+
+
+LIMITS = {
+    "retry-after": (403, {"retry-after": "60"}, "Slow down"),
+    "none remaining": (403, {"x-ratelimit-remaining": "0"}, "Forbidden"),
+    "429 message": (429, {}, "API rate limit exceeded"),
+    "403 message": (403, {}, "You have exceeded a secondary rate limit."),
+    "429 retry-after": (429, {"retry-after": "60"}, "Slow down"),
+}
+
+
+def limited(status: int, headers: dict, message: str) -> httpx.Response:
+    return httpx.Response(status, headers=headers, json={"message": message})
+
+
+@pytest.mark.parametrize("limit", LIMITS.values(), ids=LIMITS)
+def test_a_rate_limited_merge_is_503_and_not_a_refusal(gh, api, limit):
+    """Sazed records a 409 as GitHub saying no; a rate limit is not that."""
+    gh.merge = limited(*limit)
+
+    resp = api("PUT", "/pulls/7/merge", json={"sha": B})
+
+    assert resp.status_code == 503, resp.text
+    assert gh.calls("DELETE") == []
+
+
+@pytest.mark.parametrize("status", [403, 405])
+def test_a_refusal_with_rate_limit_to_spare_stays_409(gh, api, status):
+    """GitHub sends the remaining count on every answer; only zero means limited."""
+    gh.merge = limited(status, {"x-ratelimit-remaining": "4990"}, "Required check is expected")
+
+    resp = api("PUT", "/pulls/7/merge", json={"sha": B})
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "Required check is expected"
 
 
 def test_the_pull_request_read_adds_node_id_and_keeps_its_fields(gh, api):
@@ -385,7 +466,7 @@ def test_revert_of_a_pull_request_that_is_not_merged_is_409(gh, api, state):
                 "errors": [{"type": "UNPROCESSABLE", "message": "Cannot be reverted cleanly"}],
             },
         ),
-        httpx.Response(403, json={"message": "Cannot be reverted cleanly"}),
+        limited(403, {"x-ratelimit-remaining": "4990"}, "Cannot be reverted cleanly"),
     ],
     ids=["errors in a 200", "403"],
 )
@@ -400,6 +481,26 @@ def test_github_refusing_the_revert_is_409_with_its_reason(gh, api, refusal):
     assert "Cannot be reverted cleanly" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [limited(*limit) for limit in LIMITS.values()]
+    + [
+        httpx.Response(
+            200, json={"errors": [{"type": "RATE_LIMITED", "message": "Try again later"}]}
+        )
+    ],
+    ids=[*LIMITS, "graphql type"],
+)
+def test_a_rate_limited_revert_is_503(gh, api, answer):
+    """A limit on the mutation, by status or by GraphQL error type, is not a refusal."""
+    merged(gh)
+    gh.graphql = answer
+
+    resp = api("POST", "/pulls/7/revert", json={"title": None, "body": None})
+
+    assert resp.status_code == 503, resp.text
+
+
 def deploys(api, **params) -> dict:
     resp = api("GET", "/deploys", params=params)
     assert resp.status_code == 200, resp.text
@@ -407,12 +508,12 @@ def deploys(api, **params) -> dict:
     return resp.json()
 
 
-def add(gh, kind: str, sha: str, outcome: str) -> dict:
+def add(gh, kind: str, sha: str, outcome: str, **kwargs) -> dict:
     if kind == "run":
         conclusion = {"ok": "success", "failed": "failure", "running": "in_progress"}
-        return gh.run(sha, conclusion[outcome])
+        return gh.run(sha, conclusion[outcome], **kwargs)
     states = {"ok": ["success"], "failed": ["failure"], "running": ["pending", "in_progress"]}
-    return gh.deployment(sha, *states[outcome])
+    return gh.deployment(sha, *states[outcome], **kwargs)
 
 
 SCENARIOS = {
@@ -422,6 +523,9 @@ SCENARIOS = {
     "failed then a newer success": ([(B, "failed"), (C, "ok")], "live", 1),
     "failed then a newer one running": ([(B, "failed"), (C, "running")], "running", None),
     "live whatever a newer one did": ([(B, "ok"), (C, "failed")], "live", 0),
+    "live while a newer one runs": ([(B, "ok"), (C, "running")], "live", 0),
+    "still running, a newer one live": ([(B, "running"), (C, "ok")], "live", 1),
+    "running, a newer one failed": ([(B, "running"), (C, "failed")], "running", None),
     "only an older deploy": ([(A, "ok")], "none", None),
     "none of its own, newer success": ([(A, "failed"), (C, "ok")], "live", 1),
     "none of its own, newer failed": ([(A, "ok"), (C, "failed")], "failed", 1),
@@ -432,7 +536,7 @@ SCENARIOS = {
 @pytest.mark.parametrize("kind", ["run", "deployment"])
 @pytest.mark.parametrize(("history", "state", "decides"), SCENARIOS.values(), ids=SCENARIOS)
 def test_the_state_of_a_sha(gh, api, kind, history, state, decides):
-    """A sha reads its own newest deploy, a newer one only as the contract says, never older."""
+    """Live wins, own or newer; then running; then failed; an older deploy never speaks."""
     added = [add(gh, kind, sha, outcome) for sha, outcome in history]
 
     answer = deploys(api, sha=B, branch="main")
@@ -564,7 +668,8 @@ def test_a_hand_started_deploy_counts_for_state_but_not_by_itself(gh, api, event
 
 def test_without_a_branch_the_default_branch_is_read(gh, api):
     """A repository that releases from another branch is not answered from main."""
-    gh.default_branch = "release"
+    gh.repo_info["default_branch"] = "release"
+    gh.history["release"] = [C, B, A]
     own = gh.run(B, "failure", branch="release")
     gh.run(C, branch="main")
 
@@ -592,3 +697,161 @@ def test_minutes_is_unknown_before_any_run_succeeded(gh, api):
     answer = deploys(api, sha=B)
 
     assert (answer["by_itself"], answer["minutes"]) == (True, None)
+
+
+@pytest.mark.parametrize("kind", ["run", "deployment"])
+@pytest.mark.parametrize(
+    ("older", "newer", "sha", "state"),
+    [("failed", "ok", B, "live"), ("ok", "failed", C, "failed")],
+    ids=["newer lifts", "older does not"],
+)
+def test_equal_dates_are_ordered_by_the_branch_list(gh, api, kind, older, newer, sha, state):
+    """Two commits of one date still have an order: the list's."""
+    gh.dates = {A: 0, B: 0, C: 0}
+    add(gh, kind, B, older, start=1)
+    add(gh, kind, C, newer, start=1)
+
+    assert deploys(api, sha=sha)["state"] == state
+
+
+def test_an_older_commit_from_a_fast_clock_does_not_lift_a_failure(gh, api):
+    """The older commit is dated later and was redeployed later, and still says nothing."""
+    gh.dates[A] = 500
+    own = gh.run(B, "failure")
+    gh.run(A, start=40)
+
+    answer = deploys(api, sha=B)
+
+    assert (answer["state"], answer["url"]) == ("failed", own["url"])
+
+
+def test_a_newer_commit_from_a_slow_clock_still_speaks(gh, api):
+    """A commit listed before the sha is newer, whatever its date says."""
+    gh.dates[C] = -500
+    gh.run(B, "failure")
+    gh.run(C)
+
+    assert deploys(api, sha=B)["state"] == "live"
+
+
+@pytest.mark.parametrize(
+    ("own", "state"), [([], "none"), (["failure"], "failed")], ids=["no own", "own failed"]
+)
+def test_a_production_deployment_of_another_branch_never_speaks(gh, api, own, state):
+    """A commit that is not in the branch's list neither lifts a sha nor goes by itself."""
+    for status in own:
+        gh.deployment(B, status)
+    gh.deployment(SIDE, "success", start=40)
+
+    answer = deploys(api, sha=B)
+
+    assert (answer["state"], answer["by_itself"]) == (state, bool(own))
+
+
+def test_a_run_of_a_commit_no_longer_listed_never_speaks(gh, api):
+    """A commit pushed off the branch does not lift a failed sha."""
+    gh.run(B, "failure")
+    gh.run(SIDE, start=40)
+
+    assert deploys(api, sha=B)["state"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("own", "state"),
+    [(None, "none"), ("failure", "failed"), ("success", "live")],
+    ids=["no own", "own failed", "own live"],
+)
+def test_a_sha_that_is_not_listed_has_only_its_own_deploys(gh, api, own, state):
+    """Without a place in the list, nothing can be called newer than the sha."""
+    for sha in (A, B, C):
+        gh.run(sha)
+    if own:
+        gh.run(SIDE, own, start=5)
+
+    assert deploys(api, sha=SIDE)["state"] == state
+
+
+def test_the_branch_list_is_read_once_and_past_its_first_page(gh, api):
+    """A sha sixty commits down the branch is still found, by one read."""
+    gh.history["main"] = [C, *[f"{n:040x}" for n in range(1000, 1060)], B, A]
+    gh.run(B, "failure")
+    gh.run(C)
+
+    assert deploys(api, sha=B)["state"] == "live"
+    reads = [path for path, _ in gh.calls("GET") if path.endswith("/commits")]
+    assert reads == [f"/repos/{gh.repo}/commits"]
+
+
+@pytest.mark.parametrize(
+    ("newer", "state"),
+    [("success", "live"), ("failure", "running"), ("in_progress", "running")],
+)
+def test_an_inactive_only_deployment_counts_as_running(gh, api, newer, state):
+    """A superseded deployment that never succeeded is decided by a newer live one."""
+    gh.deployment(B, "inactive")
+    other = gh.deployment(C, newer)
+
+    answer = deploys(api, sha=B)
+
+    assert answer["state"] == state
+    if state == "live":
+        assert instant(answer["at"]) == instant(other["at"])
+
+
+def status_reads(gh) -> int:
+    return len([path for path, _ in gh.calls("GET") if path.endswith("/statuses")])
+
+
+def test_a_live_deploy_is_found_past_five_status_reads(gh, api):
+    """Six newer failures do not hide the newer success behind them."""
+    gh.history["main"] = [*reversed(NEWER[:7]), B, A]
+    gh.deployment(B, "failure")
+    live = gh.deployment(NEWER[0], "success", start=21)
+    for i, sha in enumerate(NEWER[1:7]):
+        gh.deployment(sha, "failure", start=31 + 10 * i)
+
+    answer = deploys(api, sha=B)
+
+    assert answer["state"] == "live"
+    assert instant(answer["at"]) == instant(live["at"])
+    assert status_reads(gh) <= 10
+
+
+def test_status_reads_stop_at_ten(gh, api):
+    """One question never costs more than ten status reads."""
+    gh.history["main"] = [*reversed(NEWER), B, A]
+    for i, sha in enumerate(NEWER):
+        gh.deployment(sha, "failure", start=21 + 10 * i)
+
+    deploys(api, sha=B)
+
+    assert status_reads(gh) <= 10
+
+
+@pytest.mark.parametrize(
+    ("event", "by_itself"),
+    [(None, False), ("workflow_dispatch", False), ("push", True)],
+    ids=["no run", "hand-started run", "pushed run"],
+)
+def test_a_deployment_made_by_actions_leaves_by_itself_to_its_run(gh, api, event, by_itself):
+    """github-actions[bot] deploys on behalf of a run, and only the run's event tells."""
+    if event:
+        gh.run(B, event=event)
+    gh.deployment(B, "success", creator="github-actions[bot]")
+
+    answer = deploys(api, sha=B)
+
+    assert (answer["by_itself"], answer["state"]) == (by_itself, "live")
+
+
+@pytest.mark.parametrize(("first", "second"), [("success", "failure"), ("failure", "success")])
+def test_one_failed_workflow_of_two_keeps_a_commit_from_live(gh, api, first, second):
+    """Each deploy workflow is judged on its own, whichever of the two ran last."""
+    runs = {
+        first: gh.run(B, first, start=11, name="Deploy API"),
+        second: gh.run(B, second, start=15, name="Deploy web"),
+    }
+
+    answer = deploys(api, sha=B)
+
+    assert (answer["state"], answer["url"]) == ("failed", runs["failure"]["url"])
