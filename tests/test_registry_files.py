@@ -28,3 +28,15 @@ def test_the_notes_browser_and_orchestrator_stay_off_the_public_map():
     public = {n["id"] for n in arch_map.build_public(_built(), None)["nodes"]}
     assert public.isdisjoint({"vault", "browser", "orchestrator"})
     assert "gateway" in public
+
+
+def test_only_the_line_to_the_media_apps_is_a_watch_line():
+    watched = [(e["from"], e["to"]) for e in _built()["edges"] if e["watch"]]
+    assert watched == [("gateway", "media")]
+
+
+def test_the_media_apps_and_their_line_stay_off_the_public_map():
+    public = arch_map.build_public(_built(), None)
+    assert "media" not in {n["id"] for n in public["nodes"]}
+    assert "media" not in {e["to"] for e in public["edges"]}
+    assert all("watch" not in e for e in public["edges"])

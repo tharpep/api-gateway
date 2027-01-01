@@ -69,6 +69,7 @@ class MapEdge(BaseModel):
     target: str
     signals: list[Signal] = []
     quiet: bool = False
+    watch: bool = False
     route: Literal["over"] | None = None
 
     @model_validator(mode="before")
