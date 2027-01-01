@@ -24,6 +24,7 @@ def _live(entry: dict[str, Any] | None) -> dict[str, Any] | None:
         "detail": entry.get("detail"),
         "latency_ms": entry.get("latency_ms"),
         "checked_at": entry.get("checked_at"),
+        "checked_ok": entry.get("raw_ok"),
         "container_status": entry.get("container_status"),
     }
 
