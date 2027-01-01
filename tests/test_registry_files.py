@@ -30,11 +30,13 @@ def test_the_notes_browser_and_orchestrator_stay_off_the_public_map():
     assert "gateway" in public
 
 
-def test_only_the_lines_that_just_check_something_are_watch_lines():
-    watched = {(e["from"], e["to"]) for e in _built()["edges"] if e["watch"]}
-    assert watched == {("gateway", "media"), ("gateway", "proxmox")}
+def test_only_the_line_to_the_media_apps_is_a_watch_line():
+    watched = [(e["from"], e["to"]) for e in _built()["edges"] if e["watch"]]
+    assert watched == [("gateway", "media")]
 
 
-def test_the_public_map_keeps_the_watch_line_to_the_host():
-    edges = arch_map.build_public(_built(), None)["edges"]
-    assert {"from": "gateway", "to": "proxmox", "quiet": True, "route": None} in edges
+def test_the_media_apps_and_their_line_stay_off_the_public_map():
+    public = arch_map.build_public(_built(), None)
+    assert "media" not in {n["id"] for n in public["nodes"]}
+    assert "media" not in {e["to"] for e in public["edges"]}
+    assert all("watch" not in e for e in public["edges"])
