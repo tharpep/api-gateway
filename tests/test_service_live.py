@@ -32,3 +32,5 @@ def test_a_passed_check_after_a_failed_one_says_so():
 
 def test_a_check_that_could_not_be_made_is_neither():
     assert _after(None)["checked_ok"] is None
+    live = _after(True, None)
+    assert (live["up"], live["checked_ok"]) == (True, None)
