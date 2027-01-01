@@ -29,6 +29,8 @@
 #               Job steps arrive as kind job.step with the job's agent.
 #   quiet       true for lines with no Activity signal (polling, browsing): they animate slowly
 #               and the weekly drift check doesn't report them as unused
+#   watch       true when `from` only checks `to` and works without it: the console's machine
+#               map leaves the line out
 #   route       over: drawn above the map (for lines that would cross other nodes)
 
 layout:
@@ -122,8 +124,9 @@ edges:
   - {from: knowledge, to: postgres, signals: [{kind: tool, title: "knowledge|kb|ingest"}]}
   - {from: gateway, to: postgres,
      signals: [{kind: "gw\\.(outage|recovery)"}, {kind: tool, title: journal}]}
-  - {from: gateway, to: media, quiet: true, signals: [{kind: "gw\\.(outage|recovery)"}]}
-  - {from: gateway, to: proxmox, quiet: true,
+  - {from: gateway, to: media, quiet: true, watch: true,
+     signals: [{kind: "gw\\.(outage|recovery)"}]}
+  - {from: gateway, to: proxmox, quiet: true, watch: true,
      signals: [{kind: tool, title: container}, {kind: gw\.disk}]}
   - {from: gateway, to: github,
      signals: [{kind: job\.ci}, {kind: gw\.deploy},

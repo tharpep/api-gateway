@@ -28,3 +28,13 @@ def test_the_notes_browser_and_orchestrator_stay_off_the_public_map():
     public = {n["id"] for n in arch_map.build_public(_built(), None)["nodes"]}
     assert public.isdisjoint({"vault", "browser", "orchestrator"})
     assert "gateway" in public
+
+
+def test_only_the_lines_that_just_check_something_are_watch_lines():
+    watched = {(e["from"], e["to"]) for e in _built()["edges"] if e["watch"]}
+    assert watched == {("gateway", "media"), ("gateway", "proxmox")}
+
+
+def test_the_public_map_keeps_the_watch_line_to_the_host():
+    edges = arch_map.build_public(_built(), None)["edges"]
+    assert {"from": "gateway", "to": "proxmox", "quiet": True, "route": None} in edges
