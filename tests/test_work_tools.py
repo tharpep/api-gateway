@@ -495,7 +495,8 @@ def test_a_finish_that_says_what_changed_gives_the_commands_for_its_pictures(
 
 
 @pytest.mark.parametrize("outcome", ["paused", "dropped"])
-def test_work_that_stopped_asks_for_no_pictures(sazed, outcome):
+def test_work_that_stopped_asks_for_no_pictures(sazed, monkeypatch, outcome):
+    monkeypatch.setattr(mcp_server.settings, "console_url", CONSOLE)
     result = {"changed": "The gate latches.", "checks": [], "before": None, "after": None}
     sazed.on("POST", "/work/finish", FINISHED | {"result": result})
     assert not _finish(outcome=outcome, note="Stopped.").get("pictures")
