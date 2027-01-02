@@ -102,6 +102,7 @@ class SetupChange(Closed):
 
 class BackChange(Closed):
     do: Literal["back"]
+    item: ItemId = None
 
 
 class SeenChange(Closed):

@@ -220,6 +220,7 @@ CHANGES = [
         "away": True,
     },
     {"do": "back"},
+    {"do": "back", "item": ITEM},
     {"do": "seen"},
 ]
 
@@ -310,7 +311,7 @@ def test_an_unknown_or_incomplete_change_is_422(http, one):
         {"do": "clear", "item": ITEM},
         {"do": "rename", "name": "Flats", "one": "flat"},
         {"do": "setup", "name": "Flats"},
-        {"do": "back", "item": ITEM},
+        {"do": "back", "to": OTHER},
         {"do": "seen", "item": ITEM},
     ],
     ids=exact,
