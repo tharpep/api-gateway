@@ -18,11 +18,13 @@ from app.routers.vault_lists import (
     Day,
     KeepsBody,
     LinkFactsBody,
+    ListBody,
     MaybeLists,
     NewListBody,
     NotePath,
     OffBody,
     PutBody,
+    StartBody,
 )
 
 router = APIRouter()
@@ -286,6 +288,24 @@ async def list_put(body: PutBody):
 async def list_off(body: OffBody):
     """Take the last landed link off its list, back to the inbox (Sazed's route)."""
     return await _call("list_off", _sazed_key(), body.model_dump())
+
+
+@router.post("/lists/start")
+async def list_start(body: StartBody):
+    """Start a list from saved links of one kind, with the reason (Sazed's route)."""
+    return await _call("list_start", _sazed_key(), body.model_dump())
+
+
+@router.post("/lists/stop")
+async def list_stop(body: ListBody):
+    """Take back a list Sazed started; its links are notes again (Sazed's route)."""
+    return await _call("list_stop", _sazed_key(), body.model_dump())
+
+
+@router.post("/lists/undo")
+async def list_undo(body: ListBody):
+    """Take back a list Sazed started; its links are notes again (the console's route)."""
+    return await _call("list_undo", settings.vault_capture_key, body.model_dump())
 
 
 @router.post("/lists/keeps")

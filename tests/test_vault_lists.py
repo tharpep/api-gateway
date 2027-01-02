@@ -71,6 +71,13 @@ NEW = {"name": "Places to rent"}
 ANSWER = {"note": NOTE, "list": LIST}
 PUT = {"path": NOTE, "list": LIST, "reason": "Because it is a place to rent"}
 OFF = {"list": LIST, "item": ITEM}
+START = {
+    "path": NOTE,
+    "others": ["notes/Home/a.md", "notes/Home/b.md"],
+    "name": "Places to rent",
+    "reason": "Because all three are places to rent",
+}
+WHOLE = {"list": LIST}
 KEEPS = {
     "list": LIST,
     "one": "place",
@@ -116,9 +123,18 @@ ROUTES = [
     ("post", "/vault/lists/put", PUT, "list_put", "vault_sazed_key"),
     ("post", "/vault/lists/off", OFF, "list_off", "vault_sazed_key"),
     ("post", "/vault/lists/keeps", KEEPS, "list_keeps", "vault_sazed_key"),
+    ("post", "/vault/lists/start", START, "list_start", "vault_sazed_key"),
+    ("post", "/vault/lists/stop", WHOLE, "list_stop", "vault_sazed_key"),
+    ("post", "/vault/lists/undo", WHOLE, "list_undo", "vault_capture_key"),
     ("post", "/vault/links/facts", FACTS, "put_facts", "vault_sazed_key"),
 ]
-SAZED_ONLY = ["/vault/lists/put", "/vault/lists/off", "/vault/lists/keeps"]
+SAZED_ONLY = [
+    "/vault/lists/put",
+    "/vault/lists/off",
+    "/vault/lists/keeps",
+    "/vault/lists/start",
+    "/vault/lists/stop",
+]
 
 
 def send(http, method, path, body):
@@ -338,6 +354,8 @@ BAD_LISTS = ["", "0123456789a", "0123456789abc", "0123456789AB", "0123456789ag",
         ("/vault/lists/put", PUT),
         ("/vault/lists/off", OFF),
         ("/vault/lists/keeps", KEEPS),
+        ("/vault/lists/stop", WHOLE),
+        ("/vault/lists/undo", WHOLE),
     ],
 )
 def test_a_malformed_list_id_is_422(http, path, body, bad):
@@ -383,6 +401,25 @@ def test_a_malformed_item_id_is_422(http, path, body, bad):
 def test_a_reason_outside_1_to_300_is_422(http, reason):
     """The reason a link landed is bounded."""
     refused(http, "/vault/lists/put", {**PUT, "reason": reason})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"others": ["notes/a.md"]},
+        {"others": [f"notes/{n}.md" for n in range(12)]},
+        {"others": ["notes/a.md", ""]},
+        {"others": ["notes/a.md", "x" * 301]},
+        {"path": ""},
+        {"name": ""},
+        {"name": "n" * 121},
+        {"reason": ""},
+        {"reason": "r" * 301},
+    ],
+)
+def test_a_start_outside_its_bounds_is_422(http, bad):
+    """A list starts from 3 to 12 notes, with a short name and reason."""
+    refused(http, "/vault/lists/start", {**START, **bad})
 
 
 @pytest.mark.parametrize("reason", ["r", "r" * 300])

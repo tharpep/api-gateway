@@ -144,6 +144,17 @@ class PutBody(BaseModel):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class StartBody(BaseModel):
+    path: NotePath
+    others: Annotated[list[NotePath], Field(min_length=2, max_length=11)]
+    name: ListName
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class ListBody(BaseModel):
+    list: ListId
+
+
 class OffBody(BaseModel):
     list: ListId
     item: ItemId
