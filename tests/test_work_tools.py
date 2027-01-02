@@ -20,6 +20,7 @@ COMMENT = "7048f9ca-33ac-4055-aa8c-8c1f7b5541a7"
 STEP = "0b6c5a0e-1f0e-4f6e-9a39-7d8d9a3c1d11"
 ANSWER = f"/board/comments/{COMMENT}/answer"
 SESSION = "gate-hanger"
+CONSOLE = "https://console.example.test"
 SEEN = "2026-11-20T10:00:00Z"
 NEWER_AT = "2026-11-21T16:30:00Z"
 BRANCH = "feature/1a2b3c4d-hang-the-gate"
@@ -432,6 +433,7 @@ def test_a_long_list_of_projects_stays_under_the_limit(sazed):
         {"outcome": "shipped"},
         {"outcome": "shipped", "project_note": "The gate is hung.", "note_seen": SEEN},
         {"outcome": "in_review", "pr": "owner/trail#7"},
+        {"outcome": "shipped", "changed": "The gate latches.", "checks": ["Pull the gate shut."]},
         {"outcome": "paused", "note": "Stopped at the latch."},
         {"outcome": "dropped", "note": "A stile does the job."},
     ],
@@ -472,6 +474,45 @@ def test_finish_of_a_card_under_no_project_answers_the_card(sazed):
     out = _finish()
     assert out["card"] == CARD_AFTER
     assert not out.get("project") and not out.get("replaced")
+
+
+@pytest.mark.parametrize(
+    ("has", "asked"),
+    [({}, ["before", "after"]), ({"before": "/work/x/pictures/before"}, ["after"])],
+    ids=["neither", "one-sent"],
+)
+def test_a_finish_that_says_what_changed_gives_the_commands_for_its_pictures(
+    sazed, monkeypatch, has, asked
+):
+    monkeypatch.setattr(mcp_server.settings, "console_url", CONSOLE)
+    result = {"changed": "The gate latches.", "checks": [], "before": None, "after": None} | has
+    sazed.on("POST", "/work/finish", FINISHED | {"result": result})
+    pictures = _finish(changed="The gate latches.")["pictures"]
+    assert list(pictures) == asked
+    for when, command in pictures.items():
+        assert command.startswith("curl ") and ' -T "' in command
+        assert command.endswith(f" {CONSOLE}/api/work/{CARD}/pictures/{when}")
+
+
+@pytest.mark.parametrize("outcome", ["paused", "dropped"])
+def test_work_that_stopped_asks_for_no_pictures(sazed, monkeypatch, outcome):
+    monkeypatch.setattr(mcp_server.settings, "console_url", CONSOLE)
+    result = {"changed": "The gate latches.", "checks": [], "before": None, "after": None}
+    sazed.on("POST", "/work/finish", FINISHED | {"result": result})
+    assert not _finish(outcome=outcome, note="Stopped.").get("pictures")
+
+
+def test_no_picture_command_without_a_usable_console_url(sazed, monkeypatch):
+    monkeypatch.setattr(mcp_server.settings, "console_url", "")
+    result = {"changed": "The gate latches.", "checks": [], "before": None, "after": None}
+    sazed.on("POST", "/work/finish", FINISHED | {"result": result})
+    assert not _finish(changed="The gate latches.").get("pictures")
+
+
+@pytest.mark.parametrize("result", [None, {"changed": None, "before": "/x", "after": None}])
+def test_a_finish_that_says_nothing_changed_asks_for_no_pictures(sazed, result):
+    sazed.on("POST", "/work/finish", FINISHED | {"result": result})
+    assert not _finish().get("pictures")
 
 
 def test_a_comment_is_answered_as_done_by_the_session(sazed):
@@ -522,7 +563,7 @@ def test_open_card_is_sent_as_press_with_its_full_id(sazed, given, short, press)
         (
             "work_finish",
             {"card", "outcome", "session"},
-            {"pr", "note", "project_note", "note_seen"},
+            {"pr", "note", "project_note", "note_seen", "changed", "checks"},
         ),
         ("work_comment", {"comment", "answer", "session"}, {"state", "choices", "open_card"}),
     ],
@@ -835,6 +876,7 @@ def _description(tool: str) -> str:
         ("work_start", "card.branch"),
         ("work_finish", "note_seen"),
         ("work_finish", "latest_update_at"),
+        ("work_finish", "pictures"),
         ("work_finish", "work_start"),
     ],
 )
