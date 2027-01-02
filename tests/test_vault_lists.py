@@ -2,11 +2,11 @@ import json
 
 import httpx
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app import http_client
 from app.config import settings
-from app.routers import vault
+from app.main import app
 
 URL = "http://vault.test"
 
@@ -36,13 +36,12 @@ def http(monkeypatch):
     monkeypatch.setattr(settings, "vault_api_key", "read-key")
     monkeypatch.setattr(settings, "vault_capture_key", "capture-key")
     monkeypatch.setattr(settings, "vault_sazed_key", "sazed-key")
-    app = FastAPI()
-    app.include_router(vault.router, prefix="/vault")
+    monkeypatch.setattr(settings, "api_key", "")
     client = TestClient(app)
 
     def use(response=None, error=None):
         fake = FakeClient(response, error)
-        monkeypatch.setattr(vault, "get_client", lambda: fake)
+        monkeypatch.setattr(http_client, "_client", fake)
         return fake
 
     client.use = use
