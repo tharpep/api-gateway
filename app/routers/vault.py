@@ -4,16 +4,26 @@ import base64
 import binascii
 import json
 import logging
-import re
-from datetime import date
 from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
 from app.config import settings
 from app.http_client import get_client
+from app.routers.vault_lists import (
+    AnswerBody,
+    ChangeBody,
+    Day,
+    KeepsBody,
+    LinkFactsBody,
+    MaybeLists,
+    NewListBody,
+    NotePath,
+    OffBody,
+    PutBody,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -26,15 +36,6 @@ ATTACHMENT_PATH = (
 )
 # The notes service's THUMB_WIDTHS: the cover and the small thumbnail on a note card.
 CARD_WIDTHS = (180, 1080)
-
-
-def _written_as_a_day(value: Any) -> Any:
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        raise ValueError("must be a date like 2027-01-02")
-    return value
-
-
-Day = Annotated[date, BeforeValidator(_written_as_a_day)]
 
 
 class CaptureBody(BaseModel):
@@ -63,6 +64,7 @@ class FileBody(BaseModel):
     kind: str = Field(default="", max_length=20)
     filer: str = Field(default="", max_length=20)
     image_text: str = Field(default="", max_length=4000)
+    maybe_lists: MaybeLists | None = None
 
 
 class MoveBody(BaseModel):
@@ -82,7 +84,6 @@ class MarkBody(BaseModel):
     back_on: Day | Literal[""] | None = None
 
 
-NotePath = Annotated[str, Field(min_length=1, max_length=300)]
 NoteVersion = Annotated[str, Field(min_length=1, max_length=64)]
 
 
@@ -229,17 +230,68 @@ async def topics():
 async def file_under(body: FileBody):
     """File a note under a topic, with the reason (Sazed's route)."""
     # Sent only when set, so an older notes service still answers.
-    args = body.model_dump(exclude=None if body.image_text else {"image_text"})
+    unset = {name for name in ("image_text", "maybe_lists") if not getattr(body, name)}
+    args = body.model_dump(exclude=unset)
     key = settings.vault_sazed_key or settings.vault_api_key
     return await _call("file_under", key, args)
+
+
+def _sazed_key() -> str:
+    if not settings.vault_sazed_key:
+        raise HTTPException(503, "Sazed's vault key not configured")
+    return settings.vault_sazed_key
 
 
 @router.post("/unfile")
 async def unfile(body: UnfileBody):
     """Undo a note's filing, back to the inbox (Sazed's route)."""
-    if not settings.vault_sazed_key:
-        raise HTTPException(503, "Sazed's vault key not configured")
-    return await _call("unfile", settings.vault_sazed_key, body.model_dump())
+    return await _call("unfile", _sazed_key(), body.model_dump())
+
+
+@router.get("/lists")
+async def lists():
+    """Read every list with its items, open questions and links being read."""
+    return await _call("lists", settings.vault_api_key, {})
+
+
+@router.post("/lists", status_code=201)
+async def list_new(body: NewListBody):
+    """Start a list (the console's route)."""
+    return await _call("list_new", settings.vault_capture_key, body.model_dump())
+
+
+@router.post("/lists/change")
+async def list_change(body: ChangeBody):
+    """Apply changes to a list, all or none (the console's route)."""
+    return await _call(
+        "list_change",
+        settings.vault_capture_key,
+        body.model_dump(mode="json", exclude_unset=True),
+    )
+
+
+@router.post("/lists/answer")
+async def list_answer(body: AnswerBody):
+    """Answer which list a saved link goes on, or none (the console's route)."""
+    return await _call("list_answer", settings.vault_capture_key, body.model_dump())
+
+
+@router.post("/lists/put")
+async def list_put(body: PutBody):
+    """Put an inbox link on a list, with the reason (Sazed's route)."""
+    return await _call("list_put", _sazed_key(), body.model_dump())
+
+
+@router.post("/lists/off")
+async def list_off(body: OffBody):
+    """Take the last landed link off its list, back to the inbox (Sazed's route)."""
+    return await _call("list_off", _sazed_key(), body.model_dump())
+
+
+@router.post("/lists/keeps")
+async def list_keeps(body: KeepsBody):
+    """Fill in what a list is missing: its words, facts and steps (Sazed's route)."""
+    return await _call("list_keeps", _sazed_key(), body.model_dump(exclude_unset=True))
 
 
 @router.get("/links/due")
@@ -253,6 +305,13 @@ async def put_link(body: LinkBody):
     """Keep what opening a saved link found (Sazed's route)."""
     key = settings.vault_sazed_key or settings.vault_api_key
     return await _call("put_link", key, body.model_dump(exclude_none=True))
+
+
+@router.post("/links/facts")
+async def put_facts(body: LinkFactsBody):
+    """Keep the facts read on a saved link's page (Sazed's route)."""
+    key = settings.vault_sazed_key or settings.vault_api_key
+    return await _call("put_facts", key, body.model_dump())
 
 
 @router.post("/move")
